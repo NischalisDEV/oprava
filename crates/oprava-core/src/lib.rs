@@ -1,0 +1,362 @@
+//! oprava-core — the shared data model for Oprava.
+//!
+//! A `Workflow` is one runnable thing a project already defines or implies:
+//! a package.json script, a standard Cargo workflow, etc. The model is
+//! deliberately small and serializable so the CLI can emit stable JSON.
+//!
+//! Every invocation is argv-shaped. Even npm-family scripts are executed as
+//! `<package-manager> run <script>` — Oprava never interpolates project
+//! script bodies into a shell command.
+
+use serde::{Deserialize, Serialize};
+use std::fmt;
+use std::path::PathBuf;
+
+/// How a workflow is meant to be invoked. Both variants execute without a
+/// shell: `Argv` runs a program directly, `ManagerRun` delegates to the
+/// project's package manager with explicit arguments.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum Invocation {
+    /// Run a program with an argument vector. No shell, no string interpolation.
+    Argv { program: String, args: Vec<String> },
+    /// Run `<manager> run <script>`. The package manager resolves the script
+    /// body itself; Oprava never touches it.
+    ManagerRun { manager: String, script: String },
+}
+
+impl Invocation {
+    /// Human preview of what will run.
+    pub fn preview(&self) -> String {
+        match self {
+            Invocation::Argv { program, args } => {
+                let mut s = program.clone();
+                for a in args {
+                    s.push(' ');
+                    s.push_str(a);
+                }
+                s
+            }
+            Invocation::ManagerRun { manager, script } => {
+                format!("{manager} run {script}")
+            }
+        }
+    }
+
+    /// The concrete argv this invocation will execute.
+    pub fn argv(&self) -> (String, Vec<String>) {
+        match self {
+            Invocation::Argv { program, args } => (program.clone(), args.clone()),
+            Invocation::ManagerRun { manager, script } => {
+                (manager.clone(), vec!["run".into(), script.clone()])
+            }
+        }
+    }
+
+    pub fn is_argv(&self) -> bool {
+        matches!(self, Invocation::Argv { .. })
+    }
+}
+
+/// Which ecosystem a workflow comes from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Ecosystem {
+    NodeJs,
+    Rust,
+}
+
+impl Ecosystem {
+    pub fn label(&self) -> &'static str {
+        match self {
+            Ecosystem::NodeJs => "node.js",
+            Ecosystem::Rust => "rust",
+        }
+    }
+}
+
+impl fmt::Display for Ecosystem {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.label())
+    }
+}
+
+/// A single discovered workflow. Every field is derivable from the project's
+/// own files; nothing is invented.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Workflow {
+    /// Stable id, e.g. "node:packages/web:build" or "rust:build".
+    pub id: String,
+    /// Name as the user would type it after `oprava run` or `explain`.
+    /// Root-level workflows use the bare name ("build", "cargo build");
+    /// nested/member workflows carry a path prefix ("web/build").
+    pub name: String,
+    /// One-line description, if the project provides one.
+    pub summary: Option<String>,
+    pub ecosystem: Ecosystem,
+    /// Project-relative path of the file the workflow was read from.
+    pub source_file: PathBuf,
+    /// 1-based line in the source file where the script/verb is defined,
+    /// when it could be located.
+    pub source_line: Option<u32>,
+    /// Project-relative working directory the command must run in.
+    /// Empty means the project root itself.
+    pub working_dir: PathBuf,
+    pub invocation: Invocation,
+    /// Executables that must exist on PATH for this workflow to run.
+    pub required_tools: Vec<String>,
+    /// Environment variable names the script body mentions (names only —
+    /// Oprava never reads or displays values).
+    pub env_names: Vec<String>,
+    /// How and why discovery offered this workflow (shown by `explain`).
+    pub discovered_via: String,
+    /// The package manager a Node.js workflow belongs to, when known.
+    pub package_manager: Option<String>,
+}
+
+impl Workflow {
+    /// Where this workflow came from, for `explain` and `list`.
+    pub fn provenance(&self) -> String {
+        let line = self
+            .source_line
+            .map(|l| format!(":{l}"))
+            .unwrap_or_default();
+        format!(
+            "{}{} ({})",
+            self.source_file.display(),
+            line,
+            self.ecosystem
+        )
+    }
+
+    /// Human label for the working directory.
+    pub fn working_dir_label(&self) -> String {
+        if self.working_dir.as_os_str().is_empty() {
+            "project root".to_string()
+        } else {
+            format!("{}", self.working_dir.display())
+        }
+    }
+}
+
+/// A problem found while reading a project file. Discovery never fails the
+/// whole run because one file is broken; it reports and moves on.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ParseIssue {
+    /// Project-relative path of the offending file.
+    pub file: PathBuf,
+    pub message: String,
+}
+
+/// Result of scanning a project root.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct DiscoveryReport {
+    /// Absolute project root the report was produced from.
+    pub root: PathBuf,
+    /// Package manager inferred for the root Node.js package, if any.
+    pub node_package_manager: Option<String>,
+    pub workflows: Vec<Workflow>,
+    pub issues: Vec<ParseIssue>,
+    /// Project-relative files discovery actually read.
+    pub files_scanned: Vec<PathBuf>,
+}
+
+impl DiscoveryReport {
+    /// Exact-name lookup used by the CLI.
+    pub fn find(&self, name: &str) -> Option<&Workflow> {
+        self.workflows.iter().find(|w| w.name == name)
+    }
+
+    /// Names offered as suggestions when an exact match fails.
+    pub fn suggestion_names(&self, typed: &str) -> Vec<String> {
+        // Exact matches first, then workflows whose name contains the typed
+        // text (so "build" suggests "web/build").
+        let mut names: Vec<String> = self
+            .workflows
+            .iter()
+            .filter(|w| w.name == typed)
+            .map(|w| w.name.clone())
+            .collect();
+        names.extend(
+            self.workflows
+                .iter()
+                .filter(|w| w.name != typed && w.name.contains(typed))
+                .map(|w| w.name.clone()),
+        );
+        names
+    }
+}
+
+/// Extra context attached to errors.
+#[derive(Debug)]
+pub struct OpravaError {
+    pub message: String,
+    pub hint: Option<String>,
+}
+
+impl OpravaError {
+    pub fn new(message: impl Into<String>) -> Self {
+        OpravaError {
+            message: message.into(),
+            hint: None,
+        }
+    }
+
+    pub fn with_hint(message: impl Into<String>, hint: impl Into<String>) -> Self {
+        OpravaError {
+            message: message.into(),
+            hint: Some(hint.into()),
+        }
+    }
+}
+
+impl fmt::Display for OpravaError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}", self.message)?;
+        if let Some(h) = &self.hint {
+            write!(f, "\n  hint: {h}")?;
+        }
+        Ok(())
+    }
+}
+
+impl std::error::Error for OpravaError {}
+
+/// Extract environment variable NAMES referenced in a shell-ish script
+/// string. Handles `$VAR`, `${VAR}` and Windows `%VAR%`. Positional
+/// parameters (`$1`..`$9`, `$?`, `$$`, `$0`) are not environment variables
+/// and are ignored. Only names are returned; values are never read.
+pub fn extract_env_names(script: &str) -> Vec<String> {
+    let bytes = script.as_bytes();
+    let mut names: Vec<String> = Vec::new();
+    let mut i = 0;
+    while i < bytes.len() {
+        let b = bytes[i];
+        if b == b'$' {
+            let rest = &script[i + 1..];
+            if rest.starts_with('{') {
+                if let Some(end) = rest.find('}') {
+                    let name = &rest[1..end];
+                    if is_env_name(name) {
+                        names.push(name.to_string());
+                    }
+                    i += 1 + 1 + end; // past `${name}`
+                    continue;
+                }
+            } else {
+                let len = rest.chars().take_while(|c| is_env_name_char(*c)).count();
+                if len > 0 {
+                    let name = &rest[..len];
+                    if is_env_name(name) {
+                        names.push(name.to_string());
+                    }
+                    i += 1 + len;
+                    continue;
+                }
+            }
+            i += 1; // lone `$`, `$$`, `$?`, `$1` …
+            continue;
+        }
+        if b == b'%' {
+            let rest = &script[i + 1..];
+            if let Some(end) = rest.find('%') {
+                let name = &rest[..end];
+                if is_env_name(name) && !name.is_empty() {
+                    names.push(name.to_string());
+                }
+                i += 1 + end + 1;
+                continue;
+            }
+        }
+        i += 1;
+    }
+    names.sort();
+    names.dedup();
+    names
+}
+
+fn is_env_name_char(c: char) -> bool {
+    c.is_ascii_alphanumeric() || c == '_'
+}
+
+fn is_env_name(s: &str) -> bool {
+    !s.is_empty() && s.chars().all(is_env_name_char) && !s.chars().next().unwrap().is_ascii_digit()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn env_names_simple_and_braced() {
+        let script = "NODE_ENV=$NODE_ENV webpack --env API_URL=${API_URL}";
+        assert_eq!(
+            extract_env_names(script),
+            vec!["API_URL".to_string(), "NODE_ENV".to_string()]
+        );
+    }
+
+    #[test]
+    fn env_names_ignores_positional_and_special() {
+        let script = "echo $1 $2 $? $$ $0 $";
+        assert!(extract_env_names(script).is_empty());
+    }
+
+    #[test]
+    fn env_names_windows_style() {
+        assert_eq!(
+            extract_env_names("copy %USERPROFILE%\\x"),
+            vec!["USERPROFILE".to_string()]
+        );
+    }
+
+    #[test]
+    fn env_names_dedupes() {
+        assert_eq!(extract_env_names("$A $A ${A}"), vec!["A".to_string()]);
+    }
+
+    #[test]
+    fn env_names_leading_digit_rejected() {
+        assert!(extract_env_names("$1FOO").is_empty());
+    }
+
+    #[test]
+    fn invocation_preview_and_argv() {
+        let argv = Invocation::Argv {
+            program: "cargo".into(),
+            args: vec!["build".into()],
+        };
+        assert_eq!(argv.preview(), "cargo build");
+        assert_eq!(argv.argv().0, "cargo");
+        let mr = Invocation::ManagerRun {
+            manager: "pnpm".into(),
+            script: "test".into(),
+        };
+        assert_eq!(mr.preview(), "pnpm run test");
+        assert_eq!(mr.argv().1, vec!["run".to_string(), "test".to_string()]);
+    }
+
+    #[test]
+    fn working_dir_label() {
+        let mut w = Workflow {
+            id: "x".into(),
+            name: "x".into(),
+            summary: None,
+            ecosystem: Ecosystem::Rust,
+            source_file: PathBuf::from("Cargo.toml"),
+            source_line: None,
+            working_dir: PathBuf::new(),
+            invocation: Invocation::Argv {
+                program: "cargo".into(),
+                args: vec![],
+            },
+            required_tools: vec![],
+            env_names: vec![],
+            discovered_via: "test".into(),
+            package_manager: None,
+        };
+        assert_eq!(w.working_dir_label(), "project root");
+        w.working_dir = PathBuf::from("crates/foo");
+        assert_eq!(w.working_dir_label(), "crates/foo");
+    }
+}
