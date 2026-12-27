@@ -1,0 +1,19 @@
+# Build artifacts
+/target
+**/*.rs.bk
+
+# Node.js (for JS test fixtures)
+node_modules/
+
+# Editors
+.idea/
+.vscode/
+*.swp
+
+# OS junk
+.DS_Store
+Thumbs.db
+
+# Local env — never commit secrets
+.env
+.env.*
