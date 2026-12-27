@@ -1,0 +1,19 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/oprava-core",
+    "crates/oprava-discovery",
+    "crates/oprava-exec",
+    "crates/oprava",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+authors = ["NischalDev"]
+
+[profile.release]
+lto = true
+codegen-units = 1
+strip = "symbols"
