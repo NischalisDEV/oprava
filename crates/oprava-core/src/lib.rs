@@ -119,7 +119,7 @@ impl Workflow {
     pub fn provenance(&self) -> String {
         let line = self
             .source_line
-            .map(|l| format!(":{l}"))
+            .map(|l| format!(":{}", l))
             .unwrap_or_default();
         format!(
             "{}{} ({})",

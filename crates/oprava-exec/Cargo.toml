@@ -1,0 +1,12 @@
+[package]
+name = "oprava-exec"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+
+[dependencies]
+oprava-core = { path = "../oprava-core" }
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
