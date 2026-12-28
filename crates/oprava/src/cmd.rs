@@ -1,0 +1,132 @@
+//! Subcommand implementations. Each command resolves the project root,
+//! runs discovery (inert, read-only), then renders human or JSON output.
+//! `run` additionally performs prerequisite checking, shows the plan, and
+//! requires interactive approval before executing anything.
+
+use crate::{ui, Cli, Commands};
+use oprava_core::{DiscoveryReport, OpravaError, Workflow};
+use oprava_discovery::{dedupe_workflows, discover, find_project_root};
+use std::path::PathBuf;
+
+fn resolve_root(cwd_flag: bool) -> Result<PathBuf, OpravaError> {
+    if cwd_flag {
+        let dir = std::env::current_dir().map_err(|e| {
+            OpravaError::with_hint(
+                format!("cannot read the current directory: {e}"),
+                "oprava --cwd uses the current directory as the project root",
+            )
+        })?;
+        if !oprava_discovery::is_project_root(&dir) {
+            return Err(OpravaError::with_hint(
+                format!("{} has neither package.json nor Cargo.toml", dir.display()),
+                "remove --cwd to search upward for the nearest project root",
+            ));
+        }
+        Ok(dir)
+    } else {
+        find_project_root(&PathBuf::from(".")).ok_or_else(|| {
+            OpravaError::with_hint(
+                "no project root found above the current directory",
+                "run oprava inside a project containing package.json or Cargo.toml",
+            )
+        })
+    }
+}
+
+fn load_report(cwd_flag: bool) -> Result<DiscoveryReport, OpravaError> {
+    let root = resolve_root(cwd_flag)?;
+    Ok(dedupe_workflows(discover(&root)))
+}
+
+fn select_workflow<'a>(
+    report: &'a DiscoveryReport,
+    name: &str,
+) -> Result<&'a Workflow, OpravaError> {
+    report.find(name).ok_or_else(|| {
+        let suggestions = report.suggestion_names(name);
+        let hint = match suggestions.len() {
+            0 => {
+                if report.workflows.is_empty() {
+                    "discovery found no workflows in this project".to_string()
+                } else {
+                    format!(
+                        "known workflows: {}",
+                        report
+                            .workflows
+                            .iter()
+                            .map(|w| w.name.clone())
+                            .collect::<Vec<_>>()
+                            .join(", ")
+                    )
+                }
+            }
+            1..=3 => format!("did you mean: {}?", suggestions.join(" or ")),
+            _ => format!(
+                "did you mean one of: {}?",
+                suggestions
+                    .iter()
+                    .take(3)
+                    .cloned()
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            ),
+        };
+        OpravaError::with_hint(format!("no workflow named {name:?} in this project"), hint)
+    })
+}
+
+pub fn dispatch(cli: Cli) -> i32 {
+    let json = cli.json;
+    match &cli.command {
+        Commands::Discover => {
+            let report = match load_report(cli.cwd) {
+                Ok(r) => r,
+                Err(e) => return ui::fail(&e),
+            };
+            ui::show_discover(&report, json)
+        }
+        Commands::List => {
+            let report = match load_report(cli.cwd) {
+                Ok(r) => r,
+                Err(e) => return ui::fail(&e),
+            };
+            ui::show_list(&report, json)
+        }
+        Commands::Explain { name } => {
+            let report = match load_report(cli.cwd) {
+                Ok(r) => r,
+                Err(e) => return ui::fail(&e),
+            };
+            let wf = match select_workflow(&report, name) {
+                Ok(w) => w,
+                Err(e) => return ui::fail(&e),
+            };
+            ui::show_explain(&report, wf, json)
+        }
+        Commands::Check { name } => {
+            let report = match load_report(cli.cwd) {
+                Ok(r) => r,
+                Err(e) => return ui::fail(&e),
+            };
+            let targets: Vec<&Workflow> = match name {
+                Some(n) => match select_workflow(&report, n) {
+                    Ok(w) => vec![w],
+                    Err(e) => return ui::fail(&e),
+                },
+                None => report.workflows.iter().collect(),
+            };
+            ui::show_check(&report, &targets, json)
+        }
+        Commands::Run { name } => {
+            let report = match load_report(cli.cwd) {
+                Ok(r) => r,
+                Err(e) => return ui::fail(&e),
+            };
+            let wf = match select_workflow(&report, name) {
+                Ok(w) => w,
+                Err(e) => return ui::fail(&e),
+            };
+            ui::run_interactive(&report, wf)
+        }
+    }
+}
