@@ -7,6 +7,7 @@ authors.workspace = true
 
 [dependencies]
 oprava-core = { path = "../oprava-core" }
-
-[target.'cfg(unix)'.dependencies]
+# libc is used on unix (signals, kill) and on windows (isatty, linked to
+# the CRT's _isatty) alike; one unconditional dependency is simpler and
+# safer than cfg-splitting it.
 libc = "0.2"
