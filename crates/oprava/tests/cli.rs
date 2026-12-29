@@ -1208,3 +1208,91 @@ fn cwd_flag_rejects_non_project_dir() {
             "neither package.json nor Cargo.toml",
         ));
 }
+
+// ---------- item 9: forwarded args after `--` ----------
+
+/// Item 9: `oprava run build -- --flag x` forwards the extra arguments to
+/// the package-manager argv (guarded by `--`) and shows them in the plan
+/// before approval.
+/// Unix only: the PTY harness shells out to `script`.
+#[test]
+#[cfg(unix)]
+fn run_forwards_args_after_separator_to_manager() {
+    let bin = fake_pm_bin_echo_args();
+    let tmp = tempfile::tempdir().unwrap();
+    write(
+        tmp.path(),
+        "package.json",
+        r#"{"scripts": {"build": "vite build"}, "packageManager": "pnpm@9"}"#,
+    );
+    let (code, stdout, _stderr) = run_in_pty_prepend(
+        tmp.path(),
+        &["run", "build", "--", "--flag", "x"],
+        "y\n",
+        &bin,
+    );
+    assert_eq!(
+        code, 0,
+        "approved forwarded run must succeed; stdout: {stdout}"
+    );
+    assert!(
+        stdout.contains("full command: pnpm run build -- --flag x"),
+        "the plan must show the forwarded args before approval; got: {stdout}"
+    );
+    assert!(
+        stdout.contains("ARGV:run build -- --flag x"),
+        "the manager must receive [run, build, --, --flag, x]; got: {stdout}"
+    );
+}
+
+/// Item 9 for argv-shaped workflows: extras append directly
+/// (`oprava run "cargo build" -- --release` → `cargo build --release`).
+/// Unix only: the PTY harness shells out to `script`.
+#[test]
+#[cfg(unix)]
+fn run_forwards_args_after_separator_to_argv_workflow() {
+    let bin = tempfile::tempdir().unwrap();
+    let cargo = bin.path().join("cargo");
+    fs::write(&cargo, "#!/bin/sh\nprintf 'ARGV:%s\\n' \"$*\"\nexit 0\n").unwrap();
+    make_executable(&cargo);
+    let tmp = tempfile::tempdir().unwrap();
+    write(tmp.path(), "Cargo.toml", "[package]\nname = \"app\"\n");
+    let old_path = std::env::var("PATH").unwrap_or_default();
+    let path_value = format!("{}:{}", bin.path().display(), old_path);
+    let (code, stdout, _stderr) = run_in_pty(
+        tmp.path(),
+        &["run", "cargo build", "--", "--release"],
+        "y\n",
+        &path_value,
+    );
+    assert_eq!(
+        code, 0,
+        "approved forwarded run must succeed; stdout: {stdout}"
+    );
+    assert!(
+        stdout.contains("full command: cargo build --release"),
+        "argv workflows must append extras directly; got: {stdout}"
+    );
+    assert!(
+        stdout.contains("ARGV:build --release"),
+        "cargo must receive [build, --release]; got: {stdout}"
+    );
+}
+
+/// Forwarding must not weaken the approval gate: run with forwarded args
+/// and non-interactive stdin still refuses to execute.
+#[test]
+fn run_with_forwarded_args_refuses_non_interactive_stdin() {
+    let tmp = node_project();
+    oprava()
+        .current_dir(tmp.path())
+        .arg("run")
+        .arg("build")
+        .arg("--")
+        .arg("--flag")
+        .write_stdin("") // not a TTY in tests
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("not an interactive terminal"))
+        .stderr(predicate::str::contains("fail closed"));
+}
