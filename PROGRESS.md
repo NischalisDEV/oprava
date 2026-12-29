@@ -211,8 +211,18 @@ Phase 1 (5 bugs) is fully pushed and locally verified (fmt clean; clippy
   0dc30d9+cabcc0e (CLI tests per ecosystem; assertion updates for the
   new hints; a byte-exact restore for one expect string). Locally
   verified: fmt clean; clippy -D warnings clean; 132 tests passed,
-  0 failed. NEXT: LAST — sync README.md and SECURITY.md with what
-  really works; final report with the delivery table.
+  0 failed.
+- LAST (sync README.md and SECURITY.md with what really works): DONE,
+  commit 5f47f4e. README documents all six ecosystems, doctor, the
+  picker, fuzzy never-auto-run, `--` extras, script-body/hook display,
+  workspace-root detection and PM inheritance, with an honest
+  limitations/roadmap. SECURITY.md documents the doctor --version probe
+  as the single executed diagnostic, .env.example name checks, escaped
+  display of repo-controlled bodies, and the package-manager-outside-
+  the-gate limitation. All items 0 and 6-12 are complete; the final
+  delivery table is in the closing report. FINAL STATE: fmt clean;
+  clippy -D warnings clean; 132 tests passed, 0 failed; every tracked
+  file byte-verified against the locally tested tree.
 
 ## Next steps (post-v0.1, not promised)
 
