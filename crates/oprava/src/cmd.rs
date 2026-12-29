@@ -18,7 +18,11 @@ fn resolve_root(cwd_flag: bool) -> Result<PathBuf, OpravaError> {
         })?;
         if !oprava_discovery::is_project_root(&dir) {
             return Err(OpravaError::with_hint(
-                format!("{} has neither package.json nor Cargo.toml", dir.display()),
+                format!(
+                    "{} has no project file Oprava can read (package.json, \
+                     Cargo.toml, Makefile, justfile, pyproject.toml, compose file)",
+                    dir.display()
+                ),
                 "remove --cwd to search upward for the nearest project root",
             ));
         }
@@ -27,7 +31,8 @@ fn resolve_root(cwd_flag: bool) -> Result<PathBuf, OpravaError> {
         find_project_root(&PathBuf::from(".")).ok_or_else(|| {
             OpravaError::with_hint(
                 "no project root found above the current directory",
-                "run oprava inside a project containing package.json or Cargo.toml",
+                "run oprava inside a project with a file Oprava reads (package.json, \
+                 Cargo.toml, Makefile, justfile, pyproject.toml, compose file)",
             )
         })
     }

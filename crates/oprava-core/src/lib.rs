@@ -96,6 +96,10 @@ impl Invocation {
 pub enum Ecosystem {
     NodeJs,
     Rust,
+    Make,
+    Just,
+    Python,
+    Docker,
 }
 
 impl Ecosystem {
@@ -103,6 +107,10 @@ impl Ecosystem {
         match self {
             Ecosystem::NodeJs => "node.js",
             Ecosystem::Rust => "rust",
+            Ecosystem::Make => "make",
+            Ecosystem::Just => "just",
+            Ecosystem::Python => "python",
+            Ecosystem::Docker => "docker",
         }
     }
 }
@@ -533,7 +541,7 @@ mod tests {
             },
             required_tools: vec![],
             env_names: vec![],
-            discovered_via: "t".into(),
+            discovered_via: "t"into(),
             package_manager: None,
             script_body: None,
             hooks: Vec::new(),
