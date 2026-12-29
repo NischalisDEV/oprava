@@ -48,7 +48,7 @@ already there.
 
 ## Installation
 
-From source (requires Rust 1.75+):
+From source (requires Rust 1.85+):
 
 ```sh
 git clone https://github.com/NischalisDEV/oprava
@@ -223,6 +223,10 @@ for details and limitations.
   it, Oprava walks up from the current directory to the nearest project
   root — and from a workspace member, up to the workspace root — which is
   usually what you want anyway.
+- **Test-suite toolchain:** the release binary builds on Rust 1.85+, but
+  `cargo test` is run with a current stable toolchain (the integration
+  tests' PTY harness relies on a cargo environment feature newer than
+  1.85).
 
 ## Roadmap
 

@@ -5,7 +5,7 @@ edition.workspace = true
 license.workspace = true
 authors.workspace = true
 description = "Local-first discovery, explanation and safe execution of the developer workflows your project already defines."
-rust-version = "1.75"
+rust-version = "1.85"
 
 [[bin]]
 name = "oprava"

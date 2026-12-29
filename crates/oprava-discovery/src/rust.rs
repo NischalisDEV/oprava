@@ -479,7 +479,10 @@ mod tests {
         );
         write(tmp.path(), "bad/Cargo.toml", "nonsense line only");
         let rep = discover_at(tmp.path());
-        assert!(rep.issues.iter().any(|i| i.file == *"bad/Cargo.toml"));
+        assert!(rep
+            .issues
+            .iter()
+            .any(|i| i.file == std::path::Path::new("bad/Cargo.toml")));
         assert!(rep.find("bad cargo build").is_none());
     }
 
