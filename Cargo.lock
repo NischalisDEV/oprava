@@ -360,7 +360,7 @@ dependencies = [
 name = "proc-macro2"
 version = "1.0.107"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "6b5fa4792d98498f9ad6da31ef07c2ba55641965408f74e48c4131c9a2c99225"
+checksum = "985e7ec9bb745e6ce6535b544d84d6cd6f7ad8bd711c398938ae983b91a766d9"
 dependencies = [
  "unicode-ident",
 ]
