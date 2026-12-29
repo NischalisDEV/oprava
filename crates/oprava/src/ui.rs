@@ -327,10 +327,11 @@ pub fn show_check(report: &DiscoveryReport, targets: &[&Workflow], json: bool) -
 
 // ---------- run ----------
 
-/// The full run flow: prerequisite check → show exact plan → explicit
-/// approval → argv execution → propagate exit code. Never executes
-/// without approval; fails closed when stdin is not interactive.
-pub fn run_interactive(report: &DiscoveryReport, wf: &Workflow) -> i32 {
+/// The full run flow: prerequisite check → show exact plan (including any
+/// forwarded extra arguments) → explicit approval → argv execution →
+/// propagate exit code. Never executes without approval; fails closed
+/// when stdin is not interactive.
+pub fn run_interactive(report: &DiscoveryReport, wf: &Workflow, forwarded: &[String]) -> i32 {
     // 1. Interactive approval must be possible at all — check FIRST so a
     // piped/CI stdin surfaces the fail-closed reason even when tools are
     // also missing.
@@ -363,7 +364,7 @@ pub fn run_interactive(report: &DiscoveryReport, wf: &Workflow) -> i32 {
     }
 
     // 3. Build the exact plan and show it.
-    let planned = match PlannedCommand::from_workflow(&report.root, wf) {
+    let planned = match PlannedCommand::from_workflow(&report.root, wf, forwarded) {
         Ok(p) => p,
         Err(e) => {
             eprintln!("oprava: {e}");
@@ -381,6 +382,15 @@ pub fn run_interactive(report: &DiscoveryReport, wf: &Workflow) -> i32 {
     println!("  in directory: {}", planned.working_dir.display());
     println!();
     println!("  full command: {}", safe_inline(&planned.preview()));
+    // Forwarded extra arguments are part of the exact plan; show them
+    // explicitly so it is unmistakable that THEY will be passed through.
+    if !forwarded.is_empty() {
+        println!();
+        println!("  forwarded arguments (passed through after `--`):");
+        for a in forwarded {
+            println!("    {}", safe_inline(a));
+        }
+    }
     // Informed consent: the script body and the npm-family pre/post hooks
     // the package manager may run automatically are shown (escaped)
     // BEFORE approval is requested.

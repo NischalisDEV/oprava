@@ -131,7 +131,7 @@ pub fn dispatch(cli: Cli) -> i32 {
             };
             crate::doctor::show(&report, json)
         }
-        Commands::Run { name } => {
+        Commands::Run { name, args } => {
             let report = match load_report(cli.cwd) {
                 Ok(r) => r,
                 Err(e) => return ui::fail(&e),
@@ -140,7 +140,15 @@ pub fn dispatch(cli: Cli) -> i32 {
                 Ok(w) => w,
                 Err(e) => return ui::fail(&e),
             };
-            ui::run_interactive(&report, wf)
+            // Forward the extra arguments the user passed after `--`.
+            // clap may or may not keep the separator in the trailing
+            // values depending on where it appeared; normalize by dropping
+            // ONE leading "--" so exactly the user's extras are forwarded.
+            let mut forwarded: Vec<String> = args.clone();
+            if forwarded.first().map(String::as_str) == Some("--") {
+                forwarded.remove(0);
+            }
+            ui::run_interactive(&report, wf, &forwarded)
         }
     }
 }
