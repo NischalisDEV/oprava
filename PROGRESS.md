@@ -51,10 +51,10 @@ oprava/
   no shell anywhere (argv or manager-run with explicit args);
   stdout/stderr/exit codes preserved (incl. 127 spawn-fail, 128+n signals);
   SIGINT/SIGTERM forwarded; not-sandboxing warning always shown.
-- CLI: --help, discover, list, explain, check, doctor, run (with `--`
-  extras forwarded and shown), --json (read-only commands), --cwd;
-  useful errors + "did you mean" suggestions; correct outside-project
-  behavior (exit 2 + hint).
+- CLI: --help, discover, list, explain, check, doctor, run (no name opens
+  a picker on a TTY; `--` extras forwarded and shown; fuzzy matches never
+  auto-run), --json (read-only commands), --cwd; useful errors + "did
+  you mean" suggestions; correct outside-project behavior (exit 2 + hint).
 
 ## Verification actually run (pre-publish state)
 
@@ -168,8 +168,20 @@ Phase 1 (5 bugs) is fully pushed and locally verified (fmt clean; clippy
   doubled three backslash lines) and 1022391 (CLI tests: manager guard,
   argv direct append, fail-closed with extras). Locally verified: fmt
   clean; clippy -D warnings clean; 109 tests passed, 0 failed.
-  NEXT: item 10 — fuzzy suggestions + a selector for run with no name;
-  never auto-run a fuzzy match; fail closed without a terminal.
+- Item 10 (fuzzy suggestions + picker for run with no name): DONE.
+  Commits 2867b55 (core: edit-distance fuzzy suggestions, never
+  auto-run), f86d459 (Run name optional; the picker branch fails
+  closed without a terminal), f05b9ba (ui: the numbered picker, escaped
+  repo text; q/EOF/invalid aborts), 1ce17b0 (tests: pick+run, abort,
+  fail-closed, fuzzy-never-auto-runs) and 8687b0c+690cb94 (byte-exact
+  restores: the transcription split one min-chain line and wrote one
+  doc comment as //! — E0753, caught by blob verification).
+  `oprava run` with no name and a TTY opens a numbered picker; without
+  a terminal it fails closed; a typo'd name (bulid) gets "did you mean:
+  build?" on run/explain and NEVER auto-runs. Locally verified: fmt
+  clean; clippy -D warnings clean; 115 tests passed, 0 failed.
+  NEXT: item 11 — detect the workspace root and package manager when
+  running from a subfolder.
 
 ## Next steps (post-v0.1, not promised)
 
