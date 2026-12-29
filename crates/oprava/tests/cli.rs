@@ -598,6 +598,170 @@ fn run_ambiguous_answer_declines() {
     );
 }
 
+// ---------- interactive terminal semantics (process groups) ----------
+
+/// Like `run_in_pty`, but input is typed in TIMED CHUNKS and the whole run
+/// is bounded by a deadline. `None` means the run never finished within
+/// the deadline (a child stopped by SIGTTIN, or one that never received
+/// the terminal ^C, hangs exactly like that).
+#[cfg(unix)]
+fn run_in_pty_chunked(
+    cwd: &Path,
+    args: &[&str],
+    chunks: &[(&str, u64)],
+    path_value: &str,
+    deadline_ms: u64,
+) -> Option<(i32, String, String)> {
+    let exe = std::env::var("CARGO_BIN_EXE_oprava").expect("test binary path");
+    let quoted = args
+        .iter()
+        .map(|a| format!("'{}'", a.replace('\'', "'\\''")))
+        .collect::<Vec<_>>()
+        .join(" ");
+    let inner = format!("{exe} {quoted}; printf 'EXITCODE:%s\\n' \"$?\"");
+    let mut cmd = StdCommand::new("script");
+    cmd.arg("-q")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .current_dir(cwd);
+    // util-linux script: -c takes one shell command string.
+    cmd.arg("-fc")
+        .arg(format!("PATH='{path_value}' {inner}"))
+        .arg("/dev/null");
+    let mut child = cmd.spawn().expect("spawn script");
+    let stdin = child.stdin.take().unwrap();
+    // Type the chunks from a helper thread so the polling loop below
+    // stays responsive. Stdin is deliberately KEPT OPEN: the run must end
+    // because the processes finished, not because input closed. The chunks
+    // are owned by the thread (spawn requires 'static).
+    let owned_chunks: Vec<(String, u64)> = chunks
+        .iter()
+        .map(|(bytes, delay_ms)| (bytes.to_string(), *delay_ms))
+        .collect();
+    let feeder = std::thread::spawn(move || {
+        use std::io::Write as _;
+        let mut stdin = stdin;
+        for (bytes, delay_ms) in &owned_chunks {
+            if *delay_ms > 0 {
+                std::thread::sleep(std::time::Duration::from_millis(*delay_ms));
+            }
+            let _ = stdin.write_all(bytes.as_bytes());
+            let _ = stdin.flush();
+        }
+    });
+    let deadline = std::time::Instant::now() + std::time::Duration::from_millis(deadline_ms);
+    loop {
+        if child.try_wait().expect("try_wait").is_some() {
+            break;
+        }
+        if std::time::Instant::now() >= deadline {
+            let _ = child.kill();
+            let _ = child.wait();
+            return None; // timed out: something never finished
+        }
+        std::thread::sleep(std::time::Duration::from_millis(30));
+    }
+    let out = child.wait_with_output().unwrap();
+    let stdout = String::from_utf8_lossy(&out.stdout).to_string();
+    let stderr = String::from_utf8_lossy(&out.stderr).to_string();
+    let code = exit_code_from(&stdout).unwrap_or_else(|| {
+        panic!("no EXITCODE sentinel in PTY output; stdout: {stdout:?}; stderr: {stderr:?}")
+    });
+    let _ = feeder; // detached; any late writes hit a closed pipe harmlessly
+    Some((code, stdout, stderr))
+}
+
+/// An approved child that READS from the terminal must work. A child
+/// placed in its own process group is a BACKGROUND reader: it gets
+/// SIGTTIN and is stopped forever, so the run never finishes.
+/// Unix only: needs a PTY.
+#[test]
+#[cfg(unix)]
+fn run_child_reads_terminal_stdin_instead_of_hanging() {
+    let bin = tempfile::tempdir().unwrap();
+    let pm = bin.path().join("pnpm");
+    fs::write(
+        &pm,
+        "#!/bin/sh\nIFS= read -r line\nprintf 'READ:%s\\n' \"$line\"\nexit 0\n",
+    )
+    .unwrap();
+    make_executable(&pm);
+    let tmp = node_project();
+    let old_path = std::env::var("PATH").unwrap_or_default();
+    let path_value = format!("{}:{}", bin.path().display(), old_path);
+    // Approve immediately, then type a line for the CHILD to read (the
+    // delay keeps the approval read from swallowing the child's line).
+    let res = run_in_pty_chunked(
+        tmp.path(),
+        &["run", "build"],
+        &[("y\n", 0), ("hello\n", 1500)],
+        &path_value,
+        20_000,
+    );
+    let (code, stdout, _stderr) =
+        res.expect("run must finish; a background-group child hangs on SIGTTIN");
+    assert_eq!(
+        code, 0,
+        "approved interactive run must succeed; stdout: {stdout}"
+    );
+    assert!(
+        stdout.contains("READ:hello"),
+        "the child must read the typed line from the terminal; got: {stdout}"
+    );
+}
+
+/// Terminal ^C must reach GRANDchildren (npm run → vite → workers, cargo →
+/// rustc, …). The grandchild runs in the direct child's FOREGROUND (an
+/// async `&` job would inherit SIGINT as ignored per POSIX when job
+/// control is off, which would make it unable to see ^C at all); it traps
+/// SIGINT, writes a marker file and exits 130. With the direct child dying
+/// from the ^C, the ONLY way the marker appears is the grandchild itself
+/// receiving the terminal signal.
+/// Unix only: needs a PTY.
+#[test]
+#[cfg(unix)]
+fn ctrl_c_reaches_grandchildren() {
+    let bin = tempfile::tempdir().unwrap();
+    let marker = bin.path().join("grandchild-marker");
+    let gc = bin.path().join("grandchild.sh");
+    fs::write(
+        &gc,
+        "#!/bin/sh\ntrap 'touch \"$GC_MARKER\"; echo GRANDCHILD-GOT-INT; exit 130' INT\nwhile true; do sleep 0.2; done\n",
+    )
+    .unwrap();
+    make_executable(&gc);
+    let pm = bin.path().join("pnpm");
+    fs::write(
+        &pm,
+        format!("#!/bin/sh\nGC_MARKER={:?} sh {:?}\nexit $?\n", marker, gc),
+    )
+    .unwrap();
+    make_executable(&pm);
+    let tmp = node_project();
+    let old_path = std::env::var("PATH").unwrap_or_default();
+    let path_value = format!("{}:{}", bin.path().display(), old_path);
+    // Approve immediately; once the grandchild is looping, send ^C.
+    let res = run_in_pty_chunked(
+        tmp.path(),
+        &["run", "build"],
+        &[("y\n", 0), ("\x03", 1500)],
+        &path_value,
+        20_000,
+    );
+    let (code, stdout, _stderr) =
+        res.expect("run must finish after ^C (the direct child dies from it)");
+    assert_eq!(code, 130, "^C must exit 130 like a shell; stdout: {stdout}");
+    // The grandchild is orphaned the instant the direct child dies; give
+    // its INT trap a moment to write the marker before checking.
+    std::thread::sleep(std::time::Duration::from_millis(500));
+    assert!(
+        stdout.contains("GRANDCHILD-GOT-INT"),
+        "the grandchild must receive the terminal ^C; got: {stdout}"
+    );
+    assert!(marker.is_file(), "the grandchild's INT trap must have run");
+}
+
 /// Working-directory escape must be refused without executing.
 #[test]
 fn run_refuses_working_directory_escape() {
