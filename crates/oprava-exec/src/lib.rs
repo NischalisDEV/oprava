@@ -10,9 +10,11 @@
 //!   read fails: no approval, no execution.
 //! * stdout/stderr are inherited, so output ordering, colors and exit
 //!   codes are the command's own.
-//! * Cancellation: Ctrl-C (SIGINT) and SIGTERM are forwarded. The child
-//!   runs in the same process group so terminal ^C reaches it; Oprava
-//!   reaps it and exits with 130 (SIGINT) / 143 (SIGTERM) like a shell.
+//! * Cancellation: the child shares Oprava's foreground process group, so
+//!   a terminal ^C reaches the child AND its own children directly, and
+//!   an interactive child can read from the terminal; Oprava additionally
+//!   forwards SIGINT/SIGTERM to the direct child, reaps it, and exits
+//!   with 130 (SIGINT) / 143 (SIGTERM) like a shell.
 //! * Approval is informed consent, NOT sandboxing — the approved command
 //!   runs with the user's own privileges.
 
@@ -247,13 +249,13 @@ pub fn execute(pc: &PlannedCommand) -> RunOutcome {
         .stdin(Stdio::inherit())
         .stdout(Stdio::inherit())
         .stderr(Stdio::inherit());
-    // Put the child in our process group (unix) so Ctrl-C hits both, and
-    // we control reaping.
-    #[cfg(unix)]
-    {
-        use std::os::unix::process::CommandExt;
-        command.process_group(0);
-    }
+    // The child deliberately stays in OUR (foreground) process group: a
+    // terminal ^C then reaches the child AND its own children directly,
+    // and an interactive child may read from the terminal. A separate
+    // group would make the child a BACKGROUND reader (stopped by SIGTTIN
+    // forever) and would hide grandchildren from terminal ^C. SIGINT and
+    // SIGTERM are still FORWARDED to the direct child below, so
+    // `kill <oprava-pid>` reaches it too.
 
     let mut child = match command.spawn() {
         Ok(c) => c,
