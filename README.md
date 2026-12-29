@@ -6,9 +6,11 @@
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 
 Oprava discovers the commands your project *already* defines — package.json
-scripts, standard cargo workflows — explains where they come from, checks that
-the required tools exist on your machine, and runs them only after showing
-you the exact command and getting your explicit approval.
+scripts, standard cargo workflows, Makefile targets, justfile recipes,
+pyproject.toml poe tasks, docker-compose services — explains where they
+come from, checks that the required tools exist on your machine, and runs
+them only after showing you the exact command and getting your explicit
+approval.
 
 Oprava is **not another task runner**. It never asks you to write a new
 configuration file or duplicate your existing setup. It reads what is
@@ -16,20 +18,31 @@ already there.
 
 ## Features
 
-- **Discovery without new config** — reads `package.json` and `Cargo.toml`
-  as they already exist, including Node workspaces, nested packages and
-  Cargo workspace members.
+- **Discovery without new config** — reads `package.json` (including Node
+  workspaces, pnpm-workspace.yaml members and nested packages), `Cargo.toml`
+  (including workspace members with globs and exclude), `Makefile` targets,
+  `justfile` recipes, `pyproject.toml` `[tool.poe.tasks]` and
+  docker-compose services as they already exist.
 - **Full provenance** — every workflow shows its source file, line, exact
-  argv, working directory and how it was discovered.
+  argv, working directory, how it was discovered, and (for package-manager
+  scripts) the script body and pre/post hooks, escaped for terminal safety.
 - **Prerequisite checks** — verifies required executables on `PATH`, with
-  installation hints for what is missing.
-- **Approval-gated execution** — the exact command is displayed first;
-  nothing runs without a typed confirmation, every time.
+  installation hints for what is missing. `oprava doctor` additionally
+  compares declared version requirements (package.json `engines.node`,
+  Cargo.toml `rust-version`), flags missing dependencies and checks
+  `.env.example` names (values are never read or shown).
+- **Approval-gated execution** — the exact command is displayed first,
+  including any forwarded `--` extras and the script body; nothing runs
+  without a typed confirmation, every time.
+- **Interactive picker** — `oprava run` with no name opens a numbered
+  picker on a TTY; without a terminal it fails closed.
+- **Fuzzy suggestions, never auto-run** — a typo'd name gets
+  "did you mean: build?" instead of silently running the close match.
 - **No shell, ever** — commands execute as program + argument vector;
   package-manager scripts are invoked as `<pm> run <script>` with explicit
   arguments, never interpolated into a shell string.
-- **JSON output** — `discover`, `list`, `explain` and `check` support
-  `--json` for scripting and IDE integration.
+- **JSON output** — `discover`, `list`, `explain`, `check` and `doctor`
+  support `--json` for scripting and IDE integration.
 - **Zero dependencies on your project** — discovery is inert, read-only,
   and makes no network requests.
 
@@ -57,7 +70,10 @@ cd your-project/
 oprava list                # see what your project already defines
 oprava explain test        # where "test" comes from and what it runs
 oprava check               # are the required tools installed?
+oprava doctor              # tools, versions, deps, .env.example names
 oprava run test            # review the exact command, type y to execute
+oprava run test -- --fast  # extra arguments after -- are forwarded
+oprava run                 # no name: pick from a numbered list (TTY only)
 ```
 
 ## CLI commands
@@ -68,7 +84,8 @@ oprava run test            # review the exact command, type y to execute
 | `oprava list` | List discovered workflows grouped by ecosystem |
 | `oprava explain <workflow>` | Full detail: source, argv, working dir, tools |
 | `oprava check [workflow]` | Verify required executables exist on PATH |
-| `oprava run <workflow>` | Show the plan, require approval, then execute |
+| `oprava doctor` | Diagnose tools, version requirements, dependencies, env names |
+| `oprava run [workflow] [-- extras...]` | Show the plan, require approval, then execute |
 | `oprava --help` | Usage and security promises |
 
 Global flags: `--json` for machine-readable output (read-only commands),
@@ -80,13 +97,19 @@ limitations below).
 | Ecosystem | Source | Workflows discovered |
 | --- | --- | --- |
 | Node.js | `package.json` scripts | each script, run via the detected package manager |
-| Node.js | `workspaces` members + one level of nested packages | member scripts, prefixed by directory (`packages/web/build`) |
+| Node.js | `workspaces` members, pnpm-workspace.yaml, nested packages | member scripts, prefixed by directory (`packages/web/build`) |
 | Rust | `Cargo.toml` | build, test, check, doc, fmt, lint, run |
-| Rust | `[workspace] members` | per-member workflows (`crates/core/cargo build`) |
+| Rust | `[workspace] members` (globs + exclude) | per-member workflows (`crates/core/cargo build`) |
+| Make | `Makefile` targets with recipes | `make <target>` |
+| just | `justfile` recipes | `just <recipe>` |
+| Python | `pyproject.toml` `[tool.poe.tasks]` | `poe <task>` |
+| Docker | docker-compose / compose services | `compose up <service>` |
 
 Package-manager detection order: the `packageManager` field first, then
 lockfile evidence (`pnpm-lock.yaml`, `yarn.lock`, `package-lock.json`,
-`bun.lock` / `bun.lockb`), then npm as the safe default.
+`bun.lock` / `bun.lockb`), then npm as the safe default. Workspace members
+inherit the workspace root's manager (the root lockfile governs them), and
+running from a member subfolder resolves the workspace root above it.
 
 ## Example session
 
@@ -104,12 +127,14 @@ Workflows
 $ oprava explain test
 Workflow: test
   ecosystem:  node.js
-  source:     package.json (node.js)
+  source:     package.json:4 (node.js)
   runs (argv, no shell):
     program: pnpm
     args:    [run, test]
-    the package manager resolves the script body itself;
-    Oprava never reads, rewrites or interpolates it.
+    the package manager resolves and executes the script body;
+    Oprava displays it (escaped) but never rewrites or interpolates it.
+  script body (resolved and executed by the package manager):
+    jest --silent
   working directory: project root
   required tools:    pnpm
   package manager:   pnpm
@@ -118,14 +143,23 @@ Workflow: test
     (values are never read or displayed)
   discovered via: script "test" defined in package.json scripts of this package
 
-$ oprava check
-Prerequisites
+$ oprava doctor
+Doctor
   project: ~/code/my-app
 
-  test — package.json (node.js)
-    ok: pnpm found on PATH
+tools:
+  ok: node v22.11.0
+  ok: pnpm 9.1.0
+version requirements:
+  ok: node v22.11.0 satisfies ">=18" (package.json engines.node)
+dependencies:
+  ok: package.json dependencies are installed (node_modules/ present)
+environment (.env.example):
+  ok: API_URL is set
+  missing: STRIPE_KEY is not set
+  (names only; values are never read or displayed)
 
-All prerequisites satisfied.
+1 problem(s) found.
 
 $ oprava run test
 Oprava will run this workflow in your project:
@@ -138,6 +172,9 @@ Oprava will run this workflow in your project:
 
   full command: pnpm run test
 
+  script body (resolved and executed by the package manager):
+    jest --silent
+
   WARNING: approval is informed consent, not sandboxing.
   If you approve, this command runs with your own user permissions
   and can read and write everything you can.
@@ -149,7 +186,10 @@ Running...
 ## Security model
 
 - **Discovery is inert.** Scanning only reads files; it never executes
-  project commands and never modifies anything.
+  project commands and never modifies anything. The one exception is
+  `oprava doctor`, which probes installed tools with a fixed
+  `<tool> --version` argv (never project code, never a shell) to compare
+  declared version requirements.
 - **Execution requires explicit approval every time.** There is no
   persistent yes, no `--yes` flag, and no headless bypass.
 - **No shell, ever.** Approved commands are spawned as a program plus
@@ -162,6 +202,8 @@ Running...
   names only; values are never read or displayed.
 - **Malformed config is reported, not fatal.** A broken `package.json`
   becomes a visible warning; the rest of the project still works.
+- **Fuzzy matches never auto-run.** A typo gets a suggestion, not a
+  silent execution of the close match.
 
 **Approval is not sandboxing.** An approved command runs with your own
 user privileges and can do anything you can. See [SECURITY.md](SECURITY.md)
@@ -169,29 +211,26 @@ for details and limitations.
 
 ## Limitations
 
-- **Ecosystems:** Node.js and Rust only in v0.1 (Make, pyproject.toml and
-  CI workflows are candidates for future releases).
-- **Cargo workspace member globs** (e.g. `"crates/*"`) are not expanded —
-  members must be listed explicitly.
+- **Hand-rolled parser subsets:** the Makefile, justfile and
+  docker-compose parsers are honest minimal subsets (documented in the
+  module docs); exotic syntax is skipped rather than misparsed.
 - **One nesting level:** nested Node packages are scanned one directory
   deep, not recursively.
-- **Hand-rolled TOML subset:** valid but exotic TOML (multi-line strings,
-  inline tables) is ignored rather than parsed.
 - **Windows** code paths are written and exercised in CI, but not
   manually tested on a Windows host.
 - **`--cwd` placement:** as a global clap flag it must appear *before*
   the subcommand (`oprava --cwd list`, not `oprava list --cwd`). Without
   it, Oprava walks up from the current directory to the nearest project
-  root — which is usually what you want anyway.
+  root — and from a workspace member, up to the workspace root — which is
+  usually what you want anyway.
 
 ## Roadmap
 
 Nothing on this list is promised for a specific date. These are the
 directions being considered after v0.1, roughly in order of interest:
 
-- Expanding Cargo workspace member globs (`"crates/*"`).
-- More ecosystems: Makefiles, pyproject.toml, docker-compose services,
-  GitHub Actions workflows.
+- GitHub Actions workflows as a discoverable ecosystem.
+- Broader Makefile/justfile/docker-compose parsing coverage.
 - Linux aarch64 release binaries via cross-compilation.
 - Optional `--color` output when stdout is a TTY.
 
