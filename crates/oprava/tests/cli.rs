@@ -20,7 +20,7 @@ use tempfile::TempDir;
 /// invocation is built per target. The inner shell prints an `EXITCODE:n`
 /// sentinel so the exit code never depends on either `script` flavor's
 /// exit-status semantics. `sh` is used only by this TEST harness; Oprava
-//! itself never executes through a shell.
+/// itself never executes through a shell.
 #[cfg(unix)]
 fn run_in_pty(cwd: &Path, args: &[&str], input: &str, path_value: &str) -> (i32, String, String) {
     let exe = std::env::var("CARGO_BIN_EXE_oprava").expect("test binary path");
