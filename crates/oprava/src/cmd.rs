@@ -124,6 +124,13 @@ pub fn dispatch(cli: Cli) -> i32 {
             };
             ui::show_check(&report, &targets, json)
         }
+        Commands::Doctor => {
+            let report = match load_report(cli.cwd) {
+                Ok(r) => r,
+                Err(e) => return ui::fail(&e),
+            };
+            crate::doctor::show(&report, json)
+        }
         Commands::Run { name } => {
             let report = match load_report(cli.cwd) {
                 Ok(r) => r,

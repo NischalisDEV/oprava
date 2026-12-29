@@ -211,8 +211,9 @@ pub fn tool_presence(tools: &[String]) -> Vec<(String, bool)> {
         .collect()
 }
 
-/// Installation hint for a missing tool, when we know one.
-fn install_hint(tool: &str) -> Option<&'static str> {
+/// Installation hint for a missing tool, when we know one. Shared with
+/// the doctor module so `check` and `doctor` give the same advice.
+pub(crate) fn install_hint(tool: &str) -> Option<&'static str> {
     Some(match tool {
         "cargo-fmt" => "install with `rustup component add rustfmt`",
         "cargo-clippy" => "install with `rustup component add clippy`",
