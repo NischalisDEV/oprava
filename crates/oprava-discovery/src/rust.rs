@@ -109,20 +109,54 @@ fn looks_like_toml(raw: &str) -> bool {
 }
 
 /// The standard cargo verbs Oprava offers, with the required executable
-/// each needs on PATH.
-fn standard_workflows() -> Vec<(&'static str, &'static str, &'static str)> {
+/// each needs on PATH and the arguments actually passed to `cargo`.
+///
+/// `lint` is a friendly display name: `cargo lint` is not a built-in
+/// subcommand, so that workflow executes `cargo clippy` instead.
+fn standard_workflows() -> Vec<(
+    &'static str,
+    &'static str,
+    &'static str,
+    &'static [&'static str],
+)> {
     vec![
-        ("build", "Compile the package and its dependencies", "cargo"),
-        ("test", "Run the unit and integration tests", "cargo"),
+        (
+            "build",
+            "cargo",
+            "Compile the package and its dependencies",
+            &["build"],
+        ),
+        (
+            "test",
+            "cargo",
+            "Run the unit and integration tests",
+            &["test"],
+        ),
         (
             "check",
-            "Type-check the package without producing binaries",
             "cargo",
+            "Type-check the package without producing binaries",
+            &["check"],
         ),
-        ("doc", "Build the API documentation", "cargo"),
-        ("fmt", "Format the source code (write mode)", "cargo-fmt"),
-        ("lint", "Run clippy lints", "cargo-clippy"),
-        ("run", "Compile and execute the binary target", "cargo"),
+        ("doc", "cargo", "Build the API documentation", &["doc"]),
+        (
+            "fmt",
+            "cargo-fmt",
+            "Format the source code (write mode)",
+            &["fmt"],
+        ),
+        (
+            "lint",
+            "cargo-clippy",
+            "Run clippy lints (cargo clippy)",
+            &["clippy"],
+        ),
+        (
+            "run",
+            "cargo",
+            "Compile and execute the binary target",
+            &["run"],
+        ),
     ]
 }
 
@@ -146,7 +180,7 @@ fn register_cargo_workflows(info: &CargoInfo, rel_dir: &str, report: &mut Discov
         .map(|n| format!("{n}: "))
         .unwrap_or_default();
 
-    for (verb, doc, tool) in standard_workflows() {
+    for (verb, tool, doc, argv_args) in standard_workflows() {
         let workflow_name = if rel_dir.is_empty() {
             format!("cargo {verb}")
         } else {
@@ -162,7 +196,7 @@ fn register_cargo_workflows(info: &CargoInfo, rel_dir: &str, report: &mut Discov
             working_dir: PathBuf::from(rel_dir),
             invocation: Invocation::Argv {
                 program: "cargo".to_string(),
-                args: vec![verb.to_string()],
+                args: argv_args.iter().map(|s| s.to_string()).collect(),
             },
             required_tools: vec![tool.to_string()],
             env_names: Vec::new(),
@@ -291,6 +325,22 @@ mod tests {
         assert_eq!(rep.workflows.len(), 7);
         assert!(rep.find("cargo build").is_some());
         assert!(rep.find("cargo run").is_some());
+    }
+
+    #[test]
+    fn lint_workflow_runs_cargo_clippy_not_cargo_lint() {
+        let tmp = tempfile::tempdir().unwrap();
+        write(tmp.path(), "Cargo.toml", "[package]\nname = \"x\"\n");
+        let rep = discover_at(tmp.path());
+        let lint = rep.find("cargo lint").expect("lint workflow must exist");
+        // `cargo lint` is not a real cargo subcommand; the workflow must
+        // execute `cargo clippy` instead.
+        assert_eq!(
+            lint.invocation.argv(),
+            ("cargo".to_string(), vec!["clippy".to_string()]),
+            "the lint workflow must run `cargo clippy`, not `cargo lint`"
+        );
+        assert_eq!(lint.invocation.preview(), "cargo clippy");
     }
 
     #[test]
