@@ -3,12 +3,14 @@
 //! Cargo's verbs are stable programs, so every workflow is
 //! `Invocation::Argv` (`cargo <verb>`), executed with argument vectors and
 //! no shell. The root Cargo.toml yields root workflows; a `[workspace]`
-//! manifest with `members` additionally yields per-member workflows whose
-//! working directory is the member's directory, so cargo targets resolve
-//! against the right crate.
+//! manifest with `members` — exact paths or globs, with `exclude` honored,
+//! parsed by the real `toml` crate (multi-line arrays and comments are fine)
+//! — additionally yields per-member workflows whose working directory is the
+//! member's directory, so cargo targets resolve against the right crate.
 
 use oprava_core::{DiscoveryReport, Ecosystem, Invocation, ParseIssue, Workflow};
-use std::path::PathBuf;
+use serde::Deserialize;
+use std::path::{Path, PathBuf};
 
 /// Fields of Cargo.toml the adapter needs.
 #[derive(Debug, Default, Clone)]
@@ -16,95 +18,108 @@ pub struct CargoInfo {
     pub package_name: Option<String>,
     pub package_description: Option<String>,
     pub workspace_members: Vec<String>,
+    pub workspace_exclude: Vec<String>,
     pub is_virtual_workspace: bool,
     pub has_package_table: bool,
 }
 
-/// Parse just enough of Cargo.toml to drive discovery. This is not a full
-/// TOML parser: it understands table headers (`[package]`, `[workspace]`,
-/// `[[bin]]`, ...) and `key = "value"` lines; unknown constructs are
-/// ignored. Malformed files are rejected by the caller's sanity check.
-pub fn parse_cargo_toml(raw: &str) -> CargoInfo {
-    let mut info = CargoInfo::default();
-    let mut section = String::new();
-    for line in raw.lines() {
-        let trimmed = line.trim();
-        if trimmed.starts_with('#') || trimmed.is_empty() {
-            continue;
-        }
-        if trimmed.starts_with("[[") && trimmed.ends_with("]]") {
-            let inner = trimmed[2..trimmed.len() - 2].trim();
-            section = inner.to_string();
-            if inner == "bin" {
-                // presence of [[bin]] sections implies a binary target
-                info.has_package_table = true;
-            }
-            continue;
-        }
-        if trimmed.starts_with('[') && trimmed.ends_with(']') {
-            let inner = trimmed[1..trimmed.len() - 1].trim();
-            section = inner.to_string();
-            if section == "workspace" {
-                info.is_virtual_workspace = true;
-            }
-            continue;
-        }
-        let (key, value) = match trimmed.split_once('=') {
-            Some((k, v)) => (k.trim(), v.trim()),
-            None => continue,
-        };
-        match (section.as_str(), key) {
-            ("package", "name") => {
-                info.package_name = Some(unquote(value));
-                info.has_package_table = true;
-            }
-            ("package", "description") => {
-                info.package_description = Some(unquote(value));
-                info.has_package_table = true;
-            }
-            ("workspace", "members") => {
-                let members: Vec<String> = unquote(value)
-                    .trim_start_matches('[')
-                    .trim_end_matches(']')
-                    .split(',')
-                    .map(|s| s.trim().trim_matches('"').to_string())
-                    .filter(|s| !s.is_empty())
-                    .collect();
-                info.workspace_members.extend(members);
-            }
-            _ => {}
-        }
-    }
-    info
+/// The subset of a Cargo.toml document discovery reads. Unknown fields are
+/// ignored by serde, so exotic-but-valid TOML is simply not understood
+/// rather than rejected; invalid TOML is a parse error carried in `Err`.
+#[derive(Deserialize)]
+struct CargoTomlDoc {
+    #[serde(default)]
+    package: Option<PackageDoc>,
+    #[serde(default)]
+    workspace: Option<WorkspaceDoc>,
+    /// Presence of `[[bin]]` tables implies a binary target exists.
+    #[serde(default)]
+    bin: Option<serde::de::IgnoredAny>,
 }
 
-fn unquote(v: &str) -> String {
-    let v = v.trim();
-    if v.len() >= 2 && v.starts_with('"') && v.ends_with('"') {
-        v[1..v.len() - 1].to_string()
-    } else {
-        v.to_string()
-    }
+#[derive(Deserialize)]
+struct PackageDoc {
+    #[serde(default)]
+    name: Option<String>,
+    #[serde(default)]
+    description: Option<String>,
 }
 
-/// A real Cargo.toml always has a `[section]` header or a `key = value`
-/// pair with a simple key. Lines like "= broken [" are neither.
-fn looks_like_toml(raw: &str) -> bool {
-    raw.lines().any(|l| {
-        let t = l.trim();
-        if t.starts_with('[') && t.ends_with(']') && t.len() > 2 {
-            return t[1..t.len() - 1]
-                .chars()
-                .all(|c| c.is_alphanumeric() || c == '_' || c == '-');
+#[derive(Deserialize)]
+struct WorkspaceDoc {
+    #[serde(default)]
+    members: Vec<String>,
+    #[serde(default)]
+    exclude: Vec<String>,
+}
+
+/// Parse a real Cargo.toml. `Err` carries the TOML parse error message
+/// (for the discovery issue); `Ok` with empty fields means valid TOML
+/// that is neither a package nor a workspace manifest.
+pub fn parse_cargo_toml(raw: &str) -> Result<CargoInfo, String> {
+    let doc: CargoTomlDoc = toml::from_str(raw).map_err(|e| e.to_string())?;
+    Ok(CargoInfo {
+        package_name: doc.package.as_ref().and_then(|p| p.name.clone()),
+        package_description: doc.package.as_ref().and_then(|p| p.description.clone()),
+        workspace_members: doc
+            .workspace
+            .as_ref()
+            .map(|w| w.members.clone())
+            .unwrap_or_default(),
+        workspace_exclude: doc
+            .workspace
+            .as_ref()
+            .map(|w| w.exclude.clone())
+            .unwrap_or_default(),
+        is_virtual_workspace: doc.workspace.is_some(),
+        has_package_table: doc.package.is_some() || doc.bin.is_some(),
+    })
+}
+
+/// Expand `workspace.members` into concrete member directory paths
+/// (project-relative, forward slashes): exact paths pass through unchanged
+/// (missing ones are reported by the caller); glob patterns match the
+/// directories that contain a Cargo.toml, like cargo itself. `exclude`
+/// entries (exact or glob) then remove matched members.
+fn expand_workspace_members(root: &Path, info: &CargoInfo) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for member in &info.workspace_members {
+        if has_glob_meta(member) {
+            let pattern = root.join(member);
+            if let Ok(entries) = glob::glob(&pattern.to_string_lossy()) {
+                for entry in entries.flatten() {
+                    if entry.is_dir() && entry.join("Cargo.toml").is_file() {
+                        if let Ok(rel) = entry.strip_prefix(root) {
+                            out.push(rel.to_string_lossy().replace('\\', "/"));
+                        }
+                    }
+                }
+            }
+        } else {
+            out.push(member.replace('\\', "/"));
         }
-        if let Some((k, v)) = t.split_once('=') {
-            let key_ok = !k.trim().is_empty()
-                && k.chars()
-                    .all(|c| c.is_alphanumeric() || c == '_' || c == '-');
-            let val_ok = !v.trim().is_empty();
-            return key_ok && val_ok;
+    }
+    if !info.workspace_exclude.is_empty() {
+        out.retain(|m| !is_excluded_member(m, &info.workspace_exclude));
+    }
+    out.sort();
+    out.dedup();
+    out
+}
+
+fn has_glob_meta(s: &str) -> bool {
+    s.contains('*') || s.contains('?') || s.contains('[')
+}
+
+fn is_excluded_member(member: &str, exclude: &[String]) -> bool {
+    exclude.iter().any(|pat| {
+        if has_glob_meta(pat) {
+            glob::Pattern::new(pat)
+                .map(|p| p.matches(member))
+                .unwrap_or(false)
+        } else {
+            pat == member
         }
-        false
     })
 }
 
@@ -232,26 +247,27 @@ pub fn discover_rust(report: &mut DiscoveryReport) {
             return;
         }
     };
-    if !looks_like_toml(&raw) {
-        report.issues.push(ParseIssue {
-            file: PathBuf::from("Cargo.toml"),
-            message: "not a recognizable Cargo.toml (no tables or key=value lines)".into(),
-        });
-        return;
-    }
-
-    let info = parse_cargo_toml(&raw);
+    let info = match parse_cargo_toml(&raw) {
+        Ok(info) => info,
+        Err(message) => {
+            report.issues.push(ParseIssue {
+                file: PathBuf::from("Cargo.toml"),
+                message: format!("invalid TOML: {message}"),
+            });
+            return;
+        }
+    };
 
     // Root workflows: offered from a plain package manifest, and from a
     // workspace root too (cargo verbs still work there: they apply to the
     // default member / whole workspace).
     register_cargo_workflows(&info, "", report);
 
-    // Workspace members: parse each member manifest, offer its workflows
-    // with the member's directory as working_dir.
-    let mut member_paths: Vec<String> = info.workspace_members.clone();
-    member_paths.retain(|m| !m.contains('*')); // globs unsupported for now
-    for member in member_paths {
+    // Workspace members (exact paths + glob expansion, minus `exclude`):
+    // parse each member manifest, offer its workflows with the member's
+    // directory as working_dir.
+    let member_dirs = expand_workspace_members(&root, &info);
+    for member in member_dirs {
         let member_dir = root.join(&member);
         let member_manifest = member_dir.join("Cargo.toml");
         if !member_manifest.is_file() {
@@ -281,14 +297,16 @@ pub fn discover_rust(report: &mut DiscoveryReport) {
                 continue;
             }
         };
-        if !looks_like_toml(&member_raw) {
-            report.issues.push(ParseIssue {
-                file: PathBuf::from(format!("{rel}/Cargo.toml")),
-                message: "not a recognizable Cargo.toml".into(),
-            });
-            continue;
-        }
-        let member_info = parse_cargo_toml(&member_raw);
+        let member_info = match parse_cargo_toml(&member_raw) {
+            Ok(info) => info,
+            Err(message) => {
+                report.issues.push(ParseIssue {
+                    file: PathBuf::from(format!("{rel}/Cargo.toml")),
+                    message: format!("invalid TOML: {message}"),
+                });
+                continue;
+            }
+        };
         register_cargo_workflows(&member_info, &rel, report);
     }
 }
@@ -464,5 +482,95 @@ mod tests {
             .filter(|w| w.name == "cargo build")
             .count();
         assert_eq!(root_count, 1);
+    }
+
+    #[test]
+    fn multiline_members_array_is_parsed() {
+        // Multi-line `members = [...]` arrays are the common formatting in
+        // real workspace manifests; the hand-rolled parser silently read
+        // `members = [` and found no members at all.
+        let tmp = tempfile::tempdir().unwrap();
+        write(
+            tmp.path(),
+            "Cargo.toml",
+            "[workspace]\nmembers = [\n    \"crates/core\",\n    \"crates/cli\",\n]\n",
+        );
+        write(
+            tmp.path(),
+            "crates/core/Cargo.toml",
+            "[package]\nname = \"core\"\n",
+        );
+        write(
+            tmp.path(),
+            "crates/cli/Cargo.toml",
+            "[package]\nname = \"cli\"\n",
+        );
+        let rep = discover_at(tmp.path());
+        assert!(
+            rep.find("crates/core/cargo build").is_some(),
+            "multi-line members must be discovered; workflows: {}, issues: {:?}",
+            rep.workflows.len(),
+            rep.issues
+        );
+        assert!(rep.find("crates/cli/cargo build").is_some());
+    }
+
+    #[test]
+    fn workspace_member_globs_expanded() {
+        // `members = ["crates/*"]` must expand to the member directories
+        // that contain a Cargo.toml, like cargo itself does.
+        let tmp = tempfile::tempdir().unwrap();
+        write(
+            tmp.path(),
+            "Cargo.toml",
+            "[workspace]\nmembers = [\"crates/*\"]\n",
+        );
+        write(
+            tmp.path(),
+            "crates/alpha/Cargo.toml",
+            "[package]\nname = \"alpha\"\n",
+        );
+        write(
+            tmp.path(),
+            "crates/beta/Cargo.toml",
+            "[package]\nname = \"beta\"\n",
+        );
+        let rep = discover_at(tmp.path());
+        assert!(
+            rep.find("crates/alpha/cargo build").is_some(),
+            "glob members must be expanded; issues: {:?}",
+            rep.issues
+        );
+        assert!(rep.find("crates/beta/cargo build").is_some());
+    }
+
+    #[test]
+    fn workspace_member_exclude_removes_matched_dirs() {
+        let tmp = tempfile::tempdir().unwrap();
+        write(
+            tmp.path(),
+            "Cargo.toml",
+            "[workspace]\nmembers = [\"crates/*\"]\nexclude = [\"crates/secret\"]\n",
+        );
+        write(
+            tmp.path(),
+            "crates/alpha/Cargo.toml",
+            "[package]\nname = \"alpha\"\n",
+        );
+        write(
+            tmp.path(),
+            "crates/secret/Cargo.toml",
+            "[package]\nname = \"secret\"\n",
+        );
+        let rep = discover_at(tmp.path());
+        assert!(
+            rep.find("crates/alpha/cargo build").is_some(),
+            "non-excluded glob members stay; issues: {:?}",
+            rep.issues
+        );
+        assert!(
+            rep.find("crates/secret/cargo build").is_none(),
+            "excluded member must NOT be offered"
+        );
     }
 }
