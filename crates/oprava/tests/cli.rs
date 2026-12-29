@@ -8,6 +8,7 @@ use assert_cmd::Command;
 use predicates::prelude::*;
 use std::fs;
 use std::path::Path;
+#[cfg(unix)]
 use std::process::{Command as StdCommand, Stdio};
 use tempfile::TempDir;
 
@@ -1019,11 +1020,6 @@ fn make_executable(p: &Path) {
     let mut perms = fs::metadata(p).unwrap().permissions();
     perms.set_mode(0o755);
     fs::set_permissions(p, perms).unwrap();
-}
-
-#[cfg(windows)]
-fn make_executable(p: &Path) {
-    let _ = p;
 }
 
 // ---------- --cwd flag ----------
