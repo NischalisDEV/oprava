@@ -2,11 +2,11 @@
 
 Project author and maintainer: NischalDev (GitHub: NischalisDEV).
 
-**Status: v0.1 MVP implemented; publishing in progress.** Repository:
-https://github.com/NischalisDEV/oprava — all commands implemented and tested
-locally (Linux). CI on Ubuntu, Windows and macOS runners and a v0.1.0 release
-with per-platform binaries are being set up; their verified status will be
-recorded here once the runs complete.
+**Status: v0.1 source tree fully pushed and locally verified; GitHub
+Actions CI and the v0.1.0 release are blocked on a GitHub App permission
+and have NOT run yet.** Repository: https://github.com/NischalisDEV/oprava
+— see "Publishing state" below for the exact verified record, the blocker
+and the remediation path.
 
 ## Repository layout
 
@@ -16,7 +16,9 @@ oprava/
 ├── Cargo.lock
 ├── README.md  LICENSE  CONTRIBUTING.md  SECURITY.md  .gitignore
 ├── .github/workflows/ci.yml      # fmt --check + test (ubuntu/mac/windows) + release smoke
+│                                 # (prepared, NOT yet pushed — see Publishing state)
 ├── .github/workflows/release.yml # per-target release builds + GitHub release
+│                                 # (prepared, NOT yet pushed — see Publishing state)
 ├── PROGRESS.md               # this file
 └── crates/
     ├── oprava-core/          # Workflow model, Invocation (Argv|ManagerRun),
@@ -54,13 +56,16 @@ oprava/
 ## Verification actually run (pre-publish state)
 
 ```
-cargo fmt --check          # clean
-cargo check --workspace    # 0 errors, 0 warnings
-cargo test --workspace     # 68 passed, 0 failed
-  (30 CLI integration via assert_cmd + PTY approval tests,
-   25 discovery unit, 7 core unit, 6 exec unit)
-cargo build --release      # ok; target/release/oprava
+cargo fmt --check                              # clean
+cargo check --workspace --locked               # 0 errors, 0 warnings
+cargo test --workspace --locked                # 68 passed, 0 failed
+cargo build --release --locked                # ok; smoke-tested
+cargo check --workspace --locked \
+    --target x86_64-pc-windows-msvc            # ok (Windows cfg paths compile)
 ```
+
+(30 CLI integration tests via assert_cmd + PTY approval tests, 25 discovery
+unit, 7 core unit, 6 exec unit.)
 
 Release binary smoke-tested against throwaway projects: Node (scripts,
 workspaces, pnpm detection, env names, JSON, piped-stdin refusal), Rust
@@ -68,23 +73,40 @@ workspaces, pnpm detection, env names, JSON, piped-stdin refusal), Rust
 `npm run hi` execution with output and exit code preserved, broken-pipe
 tolerance (`| head` exits 0).
 
-## Publishing state (being executed now; verified results follow)
+## Publishing state (honest record, 2026-12-29)
 
-- GitHub repository: NischalisDEV/oprava (public, created empty).
-- Planned CI: Ubuntu / Windows / macOS matrix (fmt check, compile, tests)
-  plus a Linux release-build smoke test.
-- Planned release v0.1.0: binaries for linux-x86_64, windows-x86_64 and
-  macOS (arm64 + x86_64), each built on a native GitHub runner; the three
-  native-architecture binaries are also smoke-tested in CI.
-- Verified commit hash, CI results and download URLs will be recorded
-  here after the runs complete.
+- All source files (workspace manifests, 4 crates with tests, docs) are
+  pushed to https://github.com/NischalisDEV/oprava main and byte-compared
+  against the locally verified tree (identical), through commit 527c454
+  plus two no-op permission-probe commits and this update.
+- One Windows-only bug was found and fixed before CI: libc was declared
+  only for `cfg(unix)` targets while the Windows code path calls
+  `libc::isatty`; it is now an unconditional dependency (commit e93fad0).
+  Verified by cross-checking the x86_64-pc-windows-msvc target locally.
+- BLOCKED: the GitHub App integration used for automation lacks the
+  "Workflows" write permission, so `.github/workflows/ci.yml` and
+  `.github/workflows/release.yml` (both prepared and YAML-validated)
+  cannot be pushed (403 Resource not accessible by integration).
+  Therefore GitHub Actions CI on Ubuntu/Windows/macOS has NOT run yet,
+  and the v0.1.0 release with per-platform binaries has NOT been
+  published yet. No CI results are claimed.
+- Remediation: grant the installed App the Workflows permission (or push
+  the two prepared workflow files by hand). On the next push to main, CI
+  runs the three-OS matrix (fmt, check, test) plus a release-binary smoke
+  test, and the release workflow builds and publishes v0.1.0 with
+  linux-x86_64, windows-x86_64, macos-arm64 and cross-compiled
+  macos-x86_64 binaries plus SHA-256 checksums.
+- Local artifacts built from the verified tree: oprava-v0.1-linux-x86_64
+  (SHA-256 0e483a1fe88ac8446530ac7f6a2e906b568a5fa3baa178b0ca33d814e9905548)
+  and oprava-v0.1-source.zip.
 
 ## Known bugs / limitations (honest list)
 
 - Cargo workspaces member globs (`"crates/*"`) not expanded.
 - Makefile/pyproject/Make/GitHub-Actions ecosystems not discovered yet.
-- Windows code paths are written and exercised in CI, but not manually
-  tested on a real Windows host.
+- Windows code paths compile for the Windows target and are designed for
+  CI exercise, but CI has not run yet (see Publishing state) and they are
+  not manually tested on a real Windows host.
 - Linux aarch64: no release binary in v0.1 (would need cross-compilation);
   build from source instead.
 - macOS x86_64 binary is cross-built on an arm64 runner and not
