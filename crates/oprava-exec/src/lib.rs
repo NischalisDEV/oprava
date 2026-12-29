@@ -569,8 +569,8 @@ mod tests {
         assert!(!needs_path_lookup("/usr/bin/env"));
         #[cfg(windows)]
         {
-            assert!(!needs_path_lookup(r"C:\\Program Files\\nodejs\\npm.cmd"));
-            assert!(!needs_path_lookup(r"bin\\tool"));
+            assert!(!needs_path_lookup(r"C:\Program Files\nodejs\npm.cmd"));
+            assert!(!needs_path_lookup(r"bin\tool"));
         }
     }
 
