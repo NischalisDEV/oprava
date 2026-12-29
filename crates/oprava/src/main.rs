@@ -22,7 +22,7 @@ mod ui;
     version,
     about = "Discover, explain, check and safely run the workflows your project already defines.",
     long_about = "Oprava is a local-first developer workflow discovery and execution CLI.\n\n\
-        It reads the configuration files your project already contains (package.json,\
+        It reads the configuration files your project already contains (package.json,\n\
         Cargo.toml, ...) and offers:\n\n\
         - discover: see which workflows your project implies\n\
         - list: the discovered workflows, with sources\n\n\
@@ -31,9 +31,9 @@ mod ui;
         - doctor: diagnose missing tools, version requirements, missing\n\
         dependencies and unset env var names (names only, never values)\n\n\
         - run: execute a workflow, after showing exactly what will run\n\n\
-        Oprava defines no new configuration language, runs no daemon, makes no\
-        network requests, and never executes anything without your explicit approval.\
-        Approval is informed consent, not sandboxing: approving a command means it\
+        Oprava defines no new configuration language, runs no daemon, makes no\n\
+        network requests, and never executes anything without your explicit approval.\n\
+        Approval is informed consent, not sandboxing: approving a command means it\n\
         runs with your own user permissions."
 )]
 struct Cli {
