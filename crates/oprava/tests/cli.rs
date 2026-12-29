@@ -284,7 +284,7 @@ fn approval_screen_shows_script_body_and_pre_post_hooks() {
         "package.json",
         r#"{"scripts": {"build": "vite build", "prebuild": "echo pre", "postbuild": "echo post"}, "packageManager": "pnpm@9"}"#,
     );
-    let (code, stdout, _stderr) = run_in_pty_prepend(tmp.path(), &"run" "build"], "n\n", &bin);
+    let (code, stdout, _stderr) = run_in_pty_prepend(tmp.path(), &["run", "build"], "n\n", &bin);
     assert_ne!(code, 0, "declined run must not exit 0");
     assert!(
         stdout.contains("Declined. Nothing was executed."),
@@ -740,7 +740,7 @@ fn run_in_pty_chunked(
     });
     let deadline = std::time::Instant::now() + std::time::Duration::from_millis(deadline_ms);
     loop {
-        if child.try_wait().expect("try wait").is_some() {
+        if child.try_wait().expect("try_wait").is_some() {
             break;
         }
         if std::time::Instant::now() >= deadline {
