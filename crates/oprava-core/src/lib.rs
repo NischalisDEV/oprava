@@ -541,7 +541,7 @@ mod tests {
             },
             required_tools: vec![],
             env_names: vec![],
-            discovered_via: "t"into(),
+            discovered_via: "t".into(),
             package_manager: None,
             script_body: None,
             hooks: Vec::new(),
