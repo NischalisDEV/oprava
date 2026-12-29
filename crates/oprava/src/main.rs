@@ -13,6 +13,7 @@
 use clap::Parser;
 
 mod cmd;
+mod doctor;
 mod ui;
 
 #[derive(Parser, Debug)]
@@ -21,16 +22,18 @@ mod ui;
     version,
     about = "Discover, explain, check and safely run the workflows your project already defines.",
     long_about = "Oprava is a local-first developer workflow discovery and execution CLI.\n\n\
-        It reads the configuration files your project already contains (package.json,\n\
+        It reads the configuration files your project already contains (package.json,\
         Cargo.toml, ...) and offers:\n\n\
         - discover: see which workflows your project implies\n\
         - list: the discovered workflows, with sources\n\n\
         - explain: what a workflow is and where it comes from\n\n\
         - check: whether the required tools exist on this machine\n\n\
+        - doctor: diagnose missing tools, version requirements, missing\n\
+        dependencies and unset env var names (names only, never values)\n\n\
         - run: execute a workflow, after showing exactly what will run\n\n\
-        Oprava defines no new configuration language, runs no daemon, makes no\n\
-        network requests, and never executes anything without your explicit approval.\n\
-        Approval is informed consent, not sandboxing: approving a command means it\n\
+        Oprava defines no new configuration language, runs no daemon, makes no\
+        network requests, and never executes anything without your explicit approval.\
+        Approval is informed consent, not sandboxing: approving a command means it\
         runs with your own user permissions."
 )]
 struct Cli {
@@ -38,7 +41,7 @@ struct Cli {
     #[arg(short, long, global = true)]
     cwd: bool,
 
-    /// Machine-readable JSON output for discover/list/explain/check (run is always interactive).
+    /// Machine-readable JSON output for discover/list/explain/check/doctor (run is always interactive).
     #[arg(long, global = true)]
     json: bool,
 
@@ -59,6 +62,10 @@ enum Commands {
         /// Check only this workflow; omit to check all.
         name: Option<String>,
     },
+    /// Diagnose the project environment: missing tools, version
+    /// requirements, missing dependencies and unset env var NAMES
+    /// (values are never read or displayed).
+    Doctor,
     /// Show the exact command, then ask for approval and run it.
     Run { name: String },
 }
