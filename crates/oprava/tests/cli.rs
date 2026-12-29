@@ -17,7 +17,7 @@ use tempfile::TempDir;
 ///
 /// `script` syntax differs between util-linux and the BSD variant on macOS
 /// (BSD has no `-c`; the command follows the log file positionally), so the
-/// invocation is built per target. The inner shell prints an `EXITCODE:n`
+//! invocation is built per target. The inner shell prints an `EXITCODE:n`
 /// sentinel so the exit code never depends on either `script` flavor's
 /// exit-status semantics. `sh` is used only by this TEST harness; Oprava
 /// itself never executes through a shell.
@@ -1425,7 +1425,11 @@ fn subfolder_member_detects_workspace_root_and_pm() {
 #[test]
 fn subfolder_member_detects_pnpm_workspace_yaml_root() {
     let tmp = tempfile::tempdir().unwrap();
-    write(tmp.path(), "package.json", r#"{"scripts": {"root-task": "x"}}"#);
+    write(
+        tmp.path(),
+        "package.json",
+        r#"{"scripts": {"root-task": "x"}}"#,
+    );
     write(
         tmp.path(),
         "pnpm-workspace.yaml",
