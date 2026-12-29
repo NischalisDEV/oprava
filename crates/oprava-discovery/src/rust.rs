@@ -17,6 +17,8 @@ use std::path::{Path, PathBuf};
 pub struct CargoInfo {
     pub package_name: Option<String>,
     pub package_description: Option<String>,
+    /// The `rust-version` (MSRV) declared in `[package]`, when present.
+    pub rust_version: Option<String>,
     pub workspace_members: Vec<String>,
     pub workspace_exclude: Vec<String>,
     pub is_virtual_workspace: bool,
@@ -43,6 +45,8 @@ struct PackageDoc {
     name: Option<String>,
     #[serde(default)]
     description: Option<String>,
+    #[serde(default, rename = "rust-version")]
+    rust_version: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -61,6 +65,7 @@ pub fn parse_cargo_toml(raw: &str) -> Result<CargoInfo, String> {
     Ok(CargoInfo {
         package_name: doc.package.as_ref().and_then(|p| p.name.clone()),
         package_description: doc.package.as_ref().and_then(|p| p.description.clone()),
+        rust_version: doc.package.as_ref().and_then(|p| p.rust_version.clone()),
         workspace_members: doc
             .workspace
             .as_ref()
@@ -331,6 +336,18 @@ mod tests {
         };
         discover_rust(&mut report);
         report
+    }
+
+    #[test]
+    fn rust_version_parsed_when_declared() {
+        let info = parse_cargo_toml("[package]\nname = \"x\"\nrust-version = \"1.75\"\n").unwrap();
+        assert_eq!(info.rust_version.as_deref(), Some("1.75"));
+        assert_eq!(
+            parse_cargo_toml("[package]\nname = \"x\"\n")
+                .unwrap()
+                .rust_version,
+            None
+        );
     }
 
     #[test]
