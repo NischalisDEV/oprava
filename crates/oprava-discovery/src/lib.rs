@@ -5,6 +5,7 @@
 //! Node workspaces / nested packages and Cargo workspace members),
 //! and reports malformed files as issues instead of failing the whole run.
 
+mod misc;
 mod node;
 mod rust;
 
@@ -28,13 +29,39 @@ pub fn discover(root: &Path) -> DiscoveryReport {
     node::discover_node(&mut report);
     // Rust: root manifest + workspace members.
     rust::discover_rust(&mut report);
+    // Misc: Makefile, justfile, pyproject.toml, docker-compose.
+    misc::discover_misc(&mut report);
 
     report
 }
 
-/// True when `dir` looks like a project root for the MVP's ecosystems.
+/// True when `dir` looks like a project root: any file Oprava can discover
+/// workflows from.
 pub fn is_project_root(dir: &Path) -> bool {
-    dir.join("package.json").is_file() || dir.join("Cargo.toml").is_file()
+    const ROOT_FILES: [&str; 8] = [
+        "package.json",
+        "Cargo.toml",
+        "Makefile",
+        "makefile",
+        "justfile",
+        "Justfile",
+        "pyproject.toml",
+        "compose.yaml",
+    ];
+    ROOT_FILES.iter().any(|n| dir.join(n).is_file()) || has_compose_variant(dir)
+}
+
+/// docker-compose.yml/.yaml and compose.yml/.yaml (the two spellings the
+/// Compose CLI reads at the project root).
+fn has_compose_variant(dir: &Path) -> bool {
+    [
+        "docker-compose.yml",
+        "docker-compose.yaml",
+        "compose.yml",
+        "compose.yaml",
+    ]
+    .iter()
+    .any(|n| dir.join(n).is_file())
 }
 
 /// Walk up from `start` to the nearest directory that looks like a project
