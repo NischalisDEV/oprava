@@ -15,8 +15,8 @@ oprava/
 ├── Cargo.toml                # workspace: 4 crates, MIT, release LTO+strip
 ├── Cargo.lock
 ├── README.md  LICENSE  CONTRIBUTING.md  SECURITY.md  .gitignore
-├── .github/workflows/ci.yml      # fmt --check + test (ubuntu/mac/windows) + release smoke
-│                                 # (prepared, NOT yet pushed — see Publishing state)
+├── .github/workflows/ci.yml      # fmt --check + clippy -D warnings + test (ubuntu/mac/windows)
+│                                 # (prepared, NOT pushed — see Publishing state)
 ├── .github/workflows/release.yml # per-target release builds + GitHub release
 │                                 # (prepared, NOT yet pushed — see Publishing state)
 ├── PROGRESS.md               # this file
@@ -43,7 +43,8 @@ oprava/
 - Diagnostics: check / check <wf> with PATH resolution, missing-tool
   install hints, per-tool JSON.
 - Explain: source file + line, argv invocation, working dir, required
-  tools, package manager, env names, discovery provenance.
+  tools, package manager, env names, discovery provenance, script body
+  and pre/post hooks (escaped, display-only).
 - Execution: exact plan shown first; typed y/yes approval every time;
   fail-closed on non-interactive stdin; no shell anywhere (argv or
   manager-run with explicit args); stdout/stderr/exit codes preserved
@@ -92,9 +93,9 @@ tolerance (`| head` exits 0).
   published yet. No CI results are claimed.
 - Remediation: grant the installed App the Workflows permission (or push
   the two prepared workflow files by hand). On the next push to main, CI
-  runs the three-OS matrix (fmt, check, test) plus a release-binary smoke
-  test, and the release workflow builds and publishes v0.1.0 with
-  linux-x86_64, windows-x86_64, macos-arm64 and cross-compiled
+  runs the three-OS matrix (fmt, check, clippy -D warnings, test) plus a
+  release-binary smoke test, and the release workflow builds and publishes
+  v0.1.0 with linux-x86_64, windows-x86_64, macos-arm64 and cross-compiled
   macos-x86_64 binaries plus SHA-256 checksums.
 - Local artifacts built from the verified tree: oprava-v0.1-linux-x86_64
   (SHA-256 0e483a1fe88ac8446530ac7f6a2e906b568a5fa3baa178b0ca33d814e9905548)
@@ -123,9 +124,25 @@ Phase 1 (5 bugs) is fully pushed and locally verified (fmt clean; clippy
   real TOML parsing + member globs/exclude: d9ef6a3+719deef+937130d; bug 5
   control-char neutralization + `--` guard: bc9bfa7+1b39d42.
 - Item 0 (push the missing bug 5 CLI tests): DONE, commit 43fa95f, blob
-  verified byte-exact against the locally tested file. NEXT: item 6 —
-  show script bodies and pre/post hooks (escaped) in explain and before
-  approval.
+  verified byte-exact against the locally tested file.
+- Item 6 (show script bodies and pre/post hooks, escaped, in explain and
+  before approval): DONE. Commits f82fb40 (core model + node capture),
+  89dc43d (remaining Workflow constructors), aafcf77 (exec test helper),
+  ef0e668+c634302 (ui.rs rendering + cli.rs tests; the last commit
+  restored byte-exact cli.rs after blob verification caught two
+  transcription typos in ef0e668). Locally verified: fmt clean; clippy
+  -D warnings clean; 94 tests passed, 0 failed.
+- Item 7 (CI: fmt + clippy -D warnings + tests on Linux/macOS/Windows):
+  content DONE, push BLOCKED. The GitHub App still refuses workflow files
+  (403 Resource not accessible by integration, re-verified this session,
+  2026-12-30). The complete YAML-validated files are prepared locally at
+  .github/workflows/ci.yml (three-OS test matrix with fmt --check, check,
+  clippy --workspace --all-targets --locked -- -D warnings, test --locked,
+  plus a Linux release-binary smoke job) and .github/workflows/release.yml
+  (per-platform v0.1.0 release bootstrap with SHA-256 checksums). Their
+  full text is printed in the final report; they must be added by hand
+  (or pushed after the App is granted the Workflows permission). No CI
+  run is claimed. NEXT: item 8 — oprava doctor.
 
 ## Next steps (post-v0.1, not promised)
 
