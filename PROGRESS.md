@@ -29,7 +29,7 @@ oprava/
     ├── oprava-exec/          # approval gate (TTY-checked, fail closed),
     │                         # argv execution, signal forwarding, exit codes,
     │                         # working-dir containment (lexical+canonical)
-    └── oprava/               # CLI: clap, discover/list/explain/check/run,
+    └── oprava/               # CLI: clap, discover/list/explain/check/run/doctor,
                               # --json, suggestions, human rendering
 ```
 
@@ -41,7 +41,8 @@ oprava/
   file reporting (never fatal); env-var NAME extraction ($VAR, ${VAR}, %VAR%).
 - PM detection: packageManager field → lockfile (pnpm/yarn/npm/bun) → npm.
 - Diagnostics: check / check <wf> with PATH resolution, missing-tool
-  install hints, per-tool JSON.
+  install hints, per-tool JSON; doctor for tools, versions, dependencies
+  and .env.example names (values never read or displayed).
 - Explain: source file + line, argv invocation, working dir, required
   tools, package manager, env names, discovery provenance, script body
   and pre/post hooks (escaped, display-only).
@@ -50,9 +51,9 @@ oprava/
   manager-run with explicit args); stdout/stderr/exit codes preserved
   (incl. 127 spawn-fail, 128+n signals); SIGINT/SIGTERM forwarded;
   not-sandboxing warning always shown.
-- CLI: --help, discover, list, explain, check, run, --json (read-only
-  commands), --cwd; useful errors + "did you mean" suggestions; correct
-  outside-project behavior (exit 2 + hint).
+- CLI: --help, discover, list, explain, check, doctor, run, --json
+  (read-only commands), --cwd; useful errors + "did you mean" suggestions;
+  correct outside-project behavior (exit 2 + hint).
 
 ## Verification actually run (pre-publish state)
 
@@ -143,6 +144,21 @@ Phase 1 (5 bugs) is fully pushed and locally verified (fmt clean; clippy
   full text is printed in the final report; they must be added by hand
   (or pushed after the App is granted the Workflows permission). No CI
   run is claimed. NEXT: item 8 — oprava doctor.
+- Item 8 (`oprava doctor`): DONE. Commits 6889d8c (rust-version parsing),
+  f2d5438 (doctor module + subcommand; main.rs needed a byte-exact restore
+  in 67a65ff because the transcription dropped four \n escapes),
+  5bb4a16 (dispatch + install_hint sharing), fd5566c (CLI tests) and
+  5049e07 (byte-exact cli.rs after blob verification caught a non-canonical
+  rustfmt line). Doctor reports: missing tools (union of workflow
+  requirements + node/rustc, with --version probes run with a FIXED argv —
+  the only thing doctor executes, documented in the module docs);
+  version requirements (package.json engines.node, Cargo.toml
+  rust-version; >=,>,<=,<,=,^,~ and ANDed ranges; wildcards report
+  "check manually"); missing node_modules; .env.example NAMES checked for
+  presence only — values are never read beyond the presence check, printed,
+  or serialized (covered by tests on both renderers). Locally verified:
+  fmt clean; clippy -D warnings clean; 102 tests passed, 0 failed.
+  NEXT: item 9 — forward args after `--` and show them before approval.
 
 ## Next steps (post-v0.1, not promised)
 
