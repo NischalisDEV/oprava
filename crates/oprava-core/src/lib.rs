@@ -220,10 +220,11 @@ impl DiscoveryReport {
         self.workflows.iter().find(|w| w.name == name)
     }
 
-    /// Names offered as suggestions when an exact match fails.
+    /// Names offered as suggestions when an exact match fails: exact
+    /// matches first, then names CONTAINING the typed text (so "build"
+    /// suggests "web/build"), then close fuzzy matches (a plausible typo).
+    /// These are suggestions only — the caller never auto-runs a match.
     pub fn suggestion_names(&self, typed: &str) -> Vec<String> {
-        // Exact matches first, then workflows whose name contains the typed
-        // text (so "build" suggests "web/build").
         let mut names: Vec<String> = self
             .workflows
             .iter()
@@ -236,8 +237,49 @@ impl DiscoveryReport {
                 .filter(|w| w.name != typed && w.name.contains(typed))
                 .map(|w| w.name.clone()),
         );
+        names.extend(
+            self.workflows
+                .iter()
+                // Fuzzy adds only names not already suggested above.
+                .filter(|w| w.name != typed && !w.name.contains(typed) && is_close(&w.name, typed))
+                .map(|w| w.name.clone()),
+        );
         names
     }
+}
+
+/// True when `a` and `b` are close enough to be a plausible typo of one
+/// another: edit distance within a small, length-scaled bound. Names
+/// shorter than 3 characters never fuzzy-match (they would match half the
+/// project).
+fn is_close(a: &str, b: &str) -> bool {
+    if a.chars().count() < 3 || b.chars().count() < 3 {
+        return false;
+    }
+    let max = if b.chars().count() >= 5 { 2 } else { 1 };
+    edit_distance(a, b) <= max
+}
+
+/// Classic two-row Levenshtein edit distance.
+fn edit_distance(a: &str, b: &str) -> usize {
+    let a: Vec<char> = a.chars().collect();
+    let b: Vec<char> = b.chars().collect();
+    if a.is_empty() {
+        return b.len();
+    }
+    let mut prev: Vec<usize> = (0..=b.len()).collect();
+    let mut cur: Vec<usize> = vec![0; b.len() + 1];
+    for (i, ca) in a.iter().enumerate() {
+        cur[0] = i + 1;
+        for (j, cb) in b.iter().enumerate() {
+            let cost = usize::from(ca != cb);
+            cur[j + 1] = (prev[j + 1] + 1)
+                .min(cur[j] + 1)
+                .min(prev[j] + cost);
+        }
+        std::mem::swap(&mut prev, &mut cur);
+    }
+    prev[b.len()]
 }
 
 /// Extra context attached to errors.
@@ -474,6 +516,50 @@ mod tests {
             a.argv_with_forwarded(&["--release".to_string()]).1,
             vec!["build".to_string(), "--release".to_string()]
         );
+    }
+
+    #[test]
+    fn suggestion_names_exact_contains_and_fuzzy() {
+        let mut report = DiscoveryReport::default();
+        let mk = |name: &str| Workflow {
+            id: name.into(),
+            name: name.into(),
+            summary: None,
+            ecosystem: Ecosystem::Rust,
+            source_file: PathBuf::from("Cargo.toml"),
+            source_line: None,
+            working_dir: PathBuf::new(),
+            invocation: Invocation::Argv {
+                program: "cargo".into(),
+                args: vec![],
+            },
+            required_tools: vec![],
+            env_names: vec![],
+            discovered_via: "t".into(),
+            package_manager: None,
+            script_body: None,
+            hooks: Vec::new(),
+        };
+        report.workflows.push(mk("build"));
+        report.workflows.push(mk("test"));
+        // contains
+        assert_eq!(report.suggestion_names("build"), vec!["build"]);
+        assert_eq!(report.suggestion_names("uil"), vec!["build"]);
+        // fuzzy: a plausible typo suggests, a distant name does not
+        let fuzzy = report.suggestion_names("bulid");
+        assert!(fuzzy.contains(&"build".to_string()), "got: {fuzzy:?}");
+        assert!(!fuzzy.contains(&"test".to_string()), "got: {fuzzy:?}");
+        // short names never fuzzy-match
+        assert!(report.suggestion_names("zz").is_empty());
+    }
+
+    #[test]
+    fn edit_distance_classic() {
+        assert_eq!(edit_distance("bulid", "build"), 2);
+        assert_eq!(edit_distance("kitten", "sitting"), 3);
+        assert_eq!(edit_distance("abc", "abc"), 0);
+        assert_eq!(edit_distance("", "abc"), 3);
+        assert_eq!(edit_distance("flaw", "lawn"), 2);
     }
 
     #[test]
