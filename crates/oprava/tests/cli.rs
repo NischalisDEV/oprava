@@ -20,7 +20,7 @@ use tempfile::TempDir;
 /// invocation is built per target. The inner shell prints an `EXITCODE:n`
 /// sentinel so the exit code never depends on either `script` flavor's
 /// exit-status semantics. `sh` is used only by this TEST harness; Oprava
-/// itself never executes through a shell.
+//! itself never executes through a shell.
 #[cfg(unix)]
 fn run_in_pty(cwd: &Path, args: &[&str], input: &str, path_value: &str) -> (i32, String, String) {
     let exe = std::env::var("CARGO_BIN_EXE_oprava").expect("test binary path");
@@ -1295,4 +1295,96 @@ fn run_with_forwarded_args_refuses_non_interactive_stdin() {
         .failure()
         .stderr(predicate::str::contains("not an interactive terminal"))
         .stderr(predicate::str::contains("fail closed"));
+}
+
+// ---------- item 10: picker + fuzzy suggestions ----------
+
+/// Item 10: `oprava run` with no name opens a numbered picker on a TTY;
+/// choosing a number shows the approval plan for that workflow, and the
+/// normal typed approval still applies.
+/// Unix only: the PTY harness shells out to `script`.
+#[test]
+#[cfg(unix)]
+fn run_without_name_picks_and_runs() {
+    let bin = fake_pm_bin(0);
+    let tmp = node_project();
+    let (code, stdout, _stderr) = run_in_pty_prepend(tmp.path(), &["run"], "1\ny\n", &bin);
+    assert_eq!(
+        code, 0,
+        "picked and approved run must succeed; stdout: {stdout}"
+    );
+    assert!(
+        stdout.contains("Select a workflow"),
+        "the picker must appear when run has no name; got: {stdout}"
+    );
+    assert!(
+        stdout.contains("full command: pnpm run build"),
+        "choosing 1 (build) must run build; got: {stdout}"
+    );
+}
+
+/// Item 10: aborting the picker (q or an invalid number) executes nothing.
+/// Unix only: the PTY harness shells out to `script`.
+#[test]
+#[cfg(unix)]
+fn run_without_name_picker_abort_executes_nothing() {
+    let bin = fake_pm_bin(0);
+    let tmp = node_project();
+    let (code, stdout, _stderr) = run_in_pty_prepend(tmp.path(), &["run"], "q\n", &bin);
+    assert_ne!(code, 0, "aborted picker must not exit 0");
+    assert!(
+        stdout.contains("Aborted. Nothing was executed."),
+        "stdout was: {stdout}"
+    );
+    let (code2, stdout2, _stderr2) = run_in_pty_prepend(tmp.path(), &["run"], "9\n", &bin);
+    assert_ne!(code2, 0, "an invalid number must abort, not run");
+    assert!(
+        stdout2.contains("Aborted. Nothing was executed."),
+        "invalid input must abort; got: {stdout2}"
+    );
+}
+
+/// Item 10: `run` without a name and without a terminal fails closed —
+/// nothing is listed, nothing is executed.
+#[test]
+fn run_without_name_refuses_non_interactive_stdin() {
+    let tmp = node_project();
+    oprava()
+        .current_dir(tmp.path())
+        .arg("run")
+        .write_stdin("") // not a TTY in tests
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("not an interactive terminal"))
+        .stderr(predicate::str::contains("no name given"));
+}
+
+/// Item 10: a fuzzy match is NEVER auto-run. A typo'd name errors out with
+/// a "did you mean" suggestion instead of executing the close match.
+#[test]
+fn run_fuzzy_match_never_auto_runs() {
+    let tmp = node_project();
+    oprava()
+        .current_dir(tmp.path())
+        .arg("run")
+        .arg("bulid")
+        .write_stdin("") // not a TTY in tests
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("did you mean"))
+        .stderr(predicate::str::contains("build"));
+    assert!(
+        !String::from_utf8_lossy(
+            &oprava()
+                .current_dir(tmp.path())
+                .arg("explain")
+                .arg("bulid")
+                .assert()
+                .failure()
+                .get_output()
+                .stderr
+        )
+        .is_empty(),
+        "explain of a typo must fail too"
+    );
 }
