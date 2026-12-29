@@ -331,7 +331,7 @@ pub fn run_interactive(report: &DiscoveryReport, wf: &Workflow) -> i32 {
         for tool in &missing {
             eprintln!("  missing: {tool}");
             if let Some(hint) = install_hint(tool) {
-                eprintln!(    "    {hint}");
+                eprintln!("    {hint}");
             }
         }
         eprintln!("  (nothing was executed)");
