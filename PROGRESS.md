@@ -25,7 +25,7 @@ oprava/
     │                         # DiscoveryReport, ParseIssue, OpravaError,
     │                         # extract_env_names (names never values)
     ├── oprava-discovery/     # node.rs + rust.rs adapters + orchestration,
-    │                         # dedupe, project-root walk
+    │                         # dedupe, workspace-root climb
     ├── oprava-exec/          # approval gate (TTY-checked, fail closed),
     │                         # argv execution, signal forwarding, exit codes,
     │                         # working-dir containment (lexical+canonical)
@@ -35,11 +35,14 @@ oprava/
 
 ## v0.1 feature summary (all implemented and tested)
 
-- Discovery: package.json scripts; workspaces (list+mapping form) and one
-  level of nested packages; Cargo.toml standard verbs; Cargo workspace
-  members; per-package working dirs; duplicate-name demotion; malformed
-  file reporting (never fatal); env-var NAME extraction ($VAR, ${VAR}, %VAR%).
-- PM detection: packageManager field → lockfile (pnpm/yarn/npm/bun) → npm.
+- Discovery: package.json scripts; workspaces (list+mapping form),
+  pnpm-workspace.yaml members and one level of nested packages;
+  Cargo.toml standard verbs; Cargo workspace members; per-package working
+  dirs; duplicate-name demotion; malformed file reporting (never fatal);
+  env-var NAME extraction ($VAR, ${VAR}, %VAR%); the workspace root is
+  found from member subfolders too (root lockfile governs the PM).
+- PM detection: packageManager field → lockfile (pnpm/yarn/npm/bun) → npm;
+  workspace members inherit the root's manager.
 - Diagnostics: check / check <wf> with PATH resolution, missing-tool
   install hints, per-tool JSON; doctor for tools, versions, dependencies
   and .env.example names (values never read or displayed).
@@ -180,8 +183,21 @@ Phase 1 (5 bugs) is fully pushed and locally verified (fmt clean; clippy
   a terminal it fails closed; a typo'd name (bulid) gets "did you mean:
   build?" on run/explain and NEVER auto-runs. Locally verified: fmt
   clean; clippy -D warnings clean; 115 tests passed, 0 failed.
-  NEXT: item 11 — detect the workspace root and package manager when
-  running from a subfolder.
+- Item 11 (detect the workspace root and package manager from
+  subfolders): DONE. Commits 91d901b (find_project_root climbs to the
+  workspace root: package.json workspaces, pnpm-workspace.yaml, Cargo
+  [workspace].members; ancestor walk; pattern semantics with unit tests),
+  4cc46ad (node members inherit the root package manager; pnpm-workspace
+  yaml members discovered), b407d9b (CLI tests: workspace root + PM from
+  the root lockfile, pnpm-workspace.yaml, Cargo members) and 4b69f2a+
+  7ede958 (byte-exact cli.rs restores: one non-canonical rustfmt write
+  call and one //!-for-/// doc line — E0753, both caught by blob
+  verification). Running from packages/web resolves the workspace root
+  above with root-relative names, and members run with the ROOT's package
+  manager (pnpm via the root lockfile). Locally verified: fmt clean;
+  clippy -D warnings clean; 122 tests passed, 0 failed.
+  NEXT: item 12 — discover Makefile, justfile, pyproject.toml and
+  docker-compose workflows (inert; nothing executes).
 
 ## Next steps (post-v0.1, not promised)
 
