@@ -884,7 +884,7 @@ fn run_in_pty_chunked(
     });
     let deadline = std::time::Instant::now() + std::time::Duration::from_millis(deadline_ms);
     loop {
-        if child.try_wait().expect("try wait").is_some() {
+        if child.try_wait().expect("try_wait").is_some() {
             break;
         }
         if std::time::Instant::now() >= deadline {
