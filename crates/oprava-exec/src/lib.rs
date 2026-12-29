@@ -36,6 +36,72 @@ pub fn stdin_is_interactive() -> bool {
     is_tty_fd(0)
 }
 
+// ---------- PATH resolution (single source of truth) ----------
+//
+// `check` and `run` must agree on whether a program exists. On Windows,
+// npm/pnpm/yarn install as `npm.cmd` etc.; CreateProcess finds only `.exe`,
+// so a bare `Command::new("npm")` fails even though the tool is installed.
+// Both `check` and `execute` therefore resolve bare program names through
+// the SAME `resolve_program`, which knows the per-OS candidate extensions,
+// and `execute` spawns the resolved absolute path. Nothing is ever built
+// into a shell string; the resolved path is passed to spawn as a program
+// plus argument vector.
+
+/// True when `program` is a bare name that must be looked up on PATH.
+/// Names containing a path separator (or absolute paths) are used as-is.
+fn needs_path_lookup(program: &str) -> bool {
+    !(program.contains('/') || program.contains('\\')) && !Path::new(program).is_absolute()
+}
+
+/// Resolve a bare program name against an explicit list of directories,
+/// in order. Returns the first executable candidate. Test-friendly core of
+/// `resolve_program`.
+fn find_in_dirs(program: &str, dirs: &[PathBuf]) -> Option<PathBuf> {
+    for dir in dirs {
+        for candidate in executable_candidates(dir, program) {
+            if is_executable(&candidate) {
+                return Some(candidate);
+            }
+        }
+    }
+    None
+}
+
+/// Resolve a bare program name through the PATH environment variable.
+/// `None` means the program does not exist on PATH.
+pub fn resolve_program(program: &str) -> Option<PathBuf> {
+    let path_var = std::env::var_os("PATH")?;
+    let dirs: Vec<PathBuf> = std::env::split_paths(&path_var).collect();
+    find_in_dirs(program, &dirs)
+}
+
+/// Candidate filenames for `program` inside `dir`. On Windows, package
+/// managers and cargo subcommands install as `.cmd`/`.bat` shims, so
+/// those extensions are probed alongside the bare name.
+fn executable_candidates(dir: &Path, program: &str) -> Vec<PathBuf> {
+    let mut out = vec![dir.join(program)];
+    if cfg!(windows) {
+        for ext in [".exe", ".cmd", ".bat"] {
+            out.push(dir.join(format!("{program}{ext}")));
+        }
+    }
+    out
+}
+
+fn is_executable(path: &Path) -> bool {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::metadata(path)
+            .map(|m| m.is_file() && (m.permissions().mode() & 0o111 != 0))
+            .unwrap_or(false)
+    }
+    #[cfg(windows)]
+    {
+        path.is_file()
+    }
+}
+
 /// Ask the user to type an explicit yes. Returns `Declined` on EOF or
 /// anything other than a clear yes, and `Err` when approval cannot even
 /// be requested (non-interactive stdin): the caller must fail closed.
@@ -151,8 +217,30 @@ impl PlannedCommand {
 /// Execute a planned command with inherited stdio. The caller MUST have
 /// obtained approval already — this function does not ask.
 pub fn execute(pc: &PlannedCommand) -> RunOutcome {
-    // Argument-based execution: no shell, no string interpolation.
-    let mut command = Command::new(&pc.program);
+    // Resolve the program the same way `check` does. On Windows this is
+    // what makes `npm` (npm.cmd), `pnpm` (pnpm.cmd) etc. spawnable at all;
+    // on Unix it is equivalent to the OS lookup. Programs containing a
+    // path separator are used exactly as written. Fail closed (127) when
+    // a bare name does not exist on PATH.
+    let spawn_target: PathBuf = if needs_path_lookup(&pc.program) {
+        match resolve_program(&pc.program) {
+            Some(p) => p,
+            None => {
+                return RunOutcome::SpawnFailed {
+                    program: pc.program.clone(),
+                    message: "not found on PATH".to_string(),
+                }
+            }
+        }
+    } else {
+        PathBuf::from(&pc.program)
+    };
+    // Argument-based execution: no shell, no string interpolation. The
+    // resolved path (e.g. C:\...\npm.cmd on Windows) is spawned directly
+    // as a program with an argument vector; the Rust runtime applies the
+    // OS-required escaping for script shims and errors out (→ SpawnFailed,
+    // fail closed) if an argument cannot be represented safely.
+    let mut command = Command::new(&spawn_target);
     command
         .args(&pc.args)
         .current_dir(&pc.working_dir)
@@ -363,6 +451,33 @@ mod tests {
     }
 
     #[test]
+    fn execute_fails_closed_when_program_missing_from_path() {
+        // A bare program name that does not exist anywhere on PATH must be
+        // reported by Oprava's own PATH resolution (not only by the OS), so
+        // `run` and `check` agree on what exists — the core of the Windows
+        // npm.cmd fix: check resolves npm.cmd, so execute must resolve it
+        // the same way instead of relying on OS spawn semantics.
+        let pc = PlannedCommand {
+            program: "oprava-nonexistent-fixture-xyz".into(),
+            args: vec![],
+            working_dir: std::env::temp_dir(),
+            env_names: vec![],
+        };
+        let outcome = execute(&pc);
+        match &outcome {
+            RunOutcome::SpawnFailed { program, message } => {
+                assert_eq!(program, "oprava-nonexistent-fixture-xyz");
+                assert!(
+                    message.contains("not found on PATH"),
+                    "spawn failure message should name the PATH lookup, got: {message:?}"
+                );
+            }
+            other => panic!("expected SpawnFailed, got {other:?}"),
+        }
+        assert_eq!(outcome_exit_code(&outcome), 127);
+    }
+
+    #[test]
     fn approval_parses_yes_variants() {
         // request_approval reads stdin; test the pure decision logic.
         for yes in ["y", "Y", "yes", "Yes"] {
@@ -378,5 +493,77 @@ mod tests {
             "y" | "yes" => Approval::Granted,
             _ => Approval::Declined,
         }
+    }
+
+    // ---------- PATH resolution ----------
+
+    fn make_executable(p: &std::path::Path) {
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mut perms = std::fs::metadata(p).unwrap().permissions();
+            perms.set_mode(0o755);
+            std::fs::set_permissions(p, perms).unwrap();
+        }
+        #[cfg(windows)]
+        {
+            let _ = p;
+        }
+    }
+
+    #[test]
+    fn find_in_dirs_locates_executable_in_search_order() {
+        let first = tempfile::tempdir().unwrap();
+        let second = tempfile::tempdir().unwrap();
+        let tool = second.path().join("oprava-resolve-fixture");
+        std::fs::write(&tool, "#!/bin/sh\nexit 0\n").unwrap();
+        make_executable(&tool);
+        // First dir has nothing; second dir holds the tool → found there.
+        let dirs = vec![first.path().to_path_buf(), second.path().to_path_buf()];
+        assert_eq!(
+            find_in_dirs("oprava-resolve-fixture", &dirs),
+            Some(tool.clone())
+        );
+        // Reorder: still resolves to the one directory that has it.
+        let dirs = vec![second.path().to_path_buf(), first.path().to_path_buf()];
+        assert_eq!(find_in_dirs("oprava-resolve-fixture", &dirs), Some(tool));
+        // Non-executable files must not match.
+        std::fs::write(second.path().join("oprava-plain-file"), "x").unwrap();
+        assert_eq!(find_in_dirs("oprava-plain-file", &dirs), None);
+    }
+
+    #[test]
+    fn find_in_dirs_missing_program_returns_none() {
+        let dir = tempfile::tempdir().unwrap();
+        let dirs = vec![dir.path().to_path_buf()];
+        assert_eq!(find_in_dirs("oprava-no-such-tool-xyz", &dirs), None);
+    }
+
+    #[test]
+    fn needs_path_lookup_only_for_bare_names() {
+        assert!(needs_path_lookup("npm"));
+        assert!(needs_path_lookup("cargo"));
+        assert!(!needs_path_lookup("./node_modules/.bin/vite"));
+        assert!(!needs_path_lookup("/usr/bin/env"));
+        #[cfg(windows)]
+        {
+            assert!(!needs_path_lookup(r"C:\Program Files\nodejs\npm.cmd"));
+            assert!(!needs_path_lookup(r"bin\tool"));
+        }
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn execute_spawns_bare_name_found_on_path() {
+        // Guard: ordinary bare names (the common case, e.g. `cargo`,
+        // `pnpm`, `npm`) must keep executing correctly through the
+        // resolution layer — PATH lookup must not break normal spawns.
+        let pc = PlannedCommand {
+            program: "true".into(),
+            args: vec![],
+            working_dir: std::env::temp_dir(),
+            env_names: vec![],
+        };
+        assert_eq!(execute(&pc), RunOutcome::Exited { code: 0 });
     }
 }
