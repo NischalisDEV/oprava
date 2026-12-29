@@ -24,7 +24,7 @@ pub fn detect_package_manager(pkg: &PackageJson, dir_lockfiles: &[&str]) -> Stri
         // e.g. "pnpm@9.1.0" — keep the name only
         let name = pm.split('@').next().unwrap_or("npm").to_ascii_lowercase();
         if matches!(name.as_str(), "npm" | "pnpm" | "yarn" | "bun") {
-            return name.into();
+            return name;
         }
     }
     if dir_lockfiles.contains(&"bun.lockb") || dir_lockfiles.contains(&"bun.lock") {

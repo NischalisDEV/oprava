@@ -11,3 +11,6 @@ oprava-core = { path = "../oprava-core" }
 # the CRT's _isatty) alike; one unconditional dependency is simpler and
 # safer than cfg-splitting it.
 libc = "0.2"
+
+[dev-dependencies]
+tempfile = "3"
