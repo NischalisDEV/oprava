@@ -48,7 +48,7 @@ pub fn show_discover(report: &DiscoveryReport, json: bool) -> i32 {
     }
     println!();
     println!("Run `oprava list` to see the workflows, or `oprava explain <name>` for one.");
-    0;
+    0
 }
 
 // ---------- list ----------
