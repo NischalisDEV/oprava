@@ -1388,3 +1388,87 @@ fn run_fuzzy_match_never_auto_runs() {
         "explain of a typo must fail too"
     );
 }
+
+// ---------- item 11: subfolder workspace root detection ----------
+
+/// Item 11: running from a workspace member subfolder detects the
+/// workspace root above it, and the package manager comes from the ROOT
+/// lockfile (pnpm), not the member's own (lockfile-less) directory.
+#[test]
+fn subfolder_member_detects_workspace_root_and_pm() {
+    let tmp = tempfile::tempdir().unwrap();
+    write(
+        tmp.path(),
+        "package.json",
+        r#"{"workspaces": ["packages/*"], "scripts": {"root-task": "x"}}"#,
+    );
+    write(tmp.path(), "pnpm-lock.yaml", "");
+    write(
+        tmp.path(),
+        "packages/web/package.json",
+        r#"{"scripts": {"build": "vite build"}}"#,
+    );
+    let sub = tmp.path().join("packages/web");
+    oprava()
+        .current_dir(&sub)
+        .arg("explain")
+        .arg("packages/web/build")
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("program: pnpm"))
+        .stdout(predicate::str::contains("working directory: packages/web"));
+}
+
+/// Item 11 for pnpm-workspace.yaml: the workspace root is found through the
+/// yaml-declared packages, and the member inherits the root's package
+/// manager.
+#[test]
+fn subfolder_member_detects_pnpm_workspace_yaml_root() {
+    let tmp = tempfile::tempdir().unwrap();
+    write(tmp.path(), "package.json", r#"{"scripts": {"root-task": "x"}}"#);
+    write(
+        tmp.path(),
+        "pnpm-workspace.yaml",
+        "packages:\n  - 'packages/*'\n",
+    );
+    write(tmp.path(), "pnpm-lock.yaml", "");
+    write(
+        tmp.path(),
+        "packages/web/package.json",
+        r#"{"scripts": {"build": "vite build"}}"#,
+    );
+    let sub = tmp.path().join("packages/web");
+    oprava()
+        .current_dir(&sub)
+        .arg("explain")
+        .arg("packages/web/build")
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("program: pnpm"));
+}
+
+/// Item 11 for Cargo: running from a workspace member crate finds the
+/// workspace root above, so the member's workflows carry the root-relative
+/// name and the member's working directory.
+#[test]
+fn subfolder_cargo_member_detects_workspace_root() {
+    let tmp = tempfile::tempdir().unwrap();
+    write(
+        tmp.path(),
+        "Cargo.toml",
+        "[workspace]\nmembers = [\"crates/alpha\"]\n",
+    );
+    write(
+        tmp.path(),
+        "crates/alpha/Cargo.toml",
+        "[package]\nname = \"alpha\"\n",
+    );
+    let sub = tmp.path().join("crates/alpha");
+    oprava()
+        .current_dir(&sub)
+        .arg("explain")
+        .arg("crates/alpha/cargo build")
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("working directory: crates/alpha"));
+}
