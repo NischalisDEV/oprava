@@ -1,10 +1,37 @@
 //! Rendering: everything the user sees. Plain, honest, no color dependency.
 //! Human output by default; `--json` for machine-readable output on the
 //! read-only commands. `run` is always interactive and never JSON.
+//!
+//! Any repo-derived text (script names, summaries, issue messages, provenance)
+//! passes through `safe_inline` before being printed: control characters are
+//! escaped so a hostile repository cannot rewrite the terminal, forge
+//! approval prompts, or hide parts of the plan with ANSI escape sequences.
+//! JSON output needs no such treatment — the JSON encoding already escapes
+//! control characters.
 
 use oprava_core::{DiscoveryReport, Invocation, Workflow};
 use oprava_exec::{self, Approval, PlannedCommand, RunOutcome};
 use std::path::Path;
+
+/// Render text for single-line human output, neutralizing control
+/// characters: C0 (incl. newline, CR, tab, ESC), DEL and C1 controls are
+/// shown as escapes (`\n`, `\r`, `\t`, `\u{1b}`, …) instead of being sent
+/// to the terminal. Everything else passes through untouched.
+pub fn safe_inline(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for c in s.chars() {
+        match c {
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            c if (c as u32) < 0x20 || (0x7f..=0x9f).contains(&(c as u32)) => {
+                out.push_str(&format!("\\u{{{:x}}}", c as u32));
+            }
+            c => out.push(c),
+        }
+    }
+    out
+}
 
 pub fn fail(err: &oprava_core::OpravaError) -> i32 {
     eprintln!("oprava: {}", err.message);
@@ -32,7 +59,7 @@ pub fn show_discover(report: &DiscoveryReport, json: bool) -> i32 {
     }
     print_header("Discovering workflows", &report.root);
     for f in &report.files_scanned {
-        println!("  scanned {}", f.display());
+        println!("  scanned {}", safe_inline(&f.display().to_string()));
     }
     if let Some(pm) = &report.node_package_manager {
         println!("  package manager: {pm}");
@@ -41,8 +68,8 @@ pub fn show_discover(report: &DiscoveryReport, json: bool) -> i32 {
     for issue in &report.issues {
         println!(
             "  ! {} is malformed: {}",
-            issue.file.display(),
-            issue.message
+            safe_inline(&issue.file.display().to_string()),
+            safe_inline(&issue.message)
         );
         println!("    (skipped; other files still scanned)");
     }
@@ -78,14 +105,23 @@ pub fn show_list(report: &DiscoveryReport, json: bool) -> i32 {
             let sum = w
                 .summary
                 .as_deref()
-                .map(|s| format!(" — {s}"))
+                .map(|s| format!(" — {}", safe_inline(s)))
                 .unwrap_or_default();
-            println!("    {:<28} {}{}", w.name, w.provenance(), sum);
+            println!(
+                "    {:<28} {}{}",
+                safe_inline(&w.name),
+                safe_inline(&w.provenance()),
+                sum
+            );
         }
         println!();
     }
     for issue in &report.issues {
-        println!("  ! {} malformed: {}", issue.file.display(), issue.message);
+        println!(
+            "  ! {} malformed: {}",
+            safe_inline(&issue.file.display().to_string()),
+            safe_inline(&issue.message)
+        );
     }
     0
 }
@@ -102,25 +138,23 @@ pub fn show_explain(report: &DiscoveryReport, wf: &Workflow, json: bool) -> i32 
         println!("{}", serde_json::to_string_pretty(&obj).unwrap_or_default());
         return 0;
     }
-    println!("Workflow: {}", wf.name);
+    println!("Workflow: {}", safe_inline(&wf.name));
     println!("  ecosystem:  {}", wf.ecosystem);
     if let Some(s) = &wf.summary {
-        println!("  summary:    {s}");
+        println!("  summary:    {}", safe_inline(s));
     }
-    println!("  source:     {}", wf.provenance());
-    match &wf.invocation {
-        Invocation::Argv { program, args } => {
-            println!("  runs (argv, no shell):");
-            println!("    program: {program}");
-            println!("    args:    [{}]", args.join(", "));
-        }
-        Invocation::ManagerRun { manager, script } => {
-            println!("  runs (argv, no shell):");
-            println!("    program: {manager}");
-            println!("    args:    [run, {script}]");
-            println!("    the package manager resolves the script body itself;");
-            println!("    Oprava never reads, rewrites or interpolates it.");
-        }
+    println!("  source:     {}", safe_inline(&wf.provenance()));
+    // The invocation details come straight from `argv()` — the exact
+    // argv that execution would run (including the `--` guard for
+    // dash-leading script names) — so the display cannot drift from
+    // what actually executes.
+    let (program, argv_args) = wf.invocation.argv();
+    println!("  runs (argv, no shell):");
+    println!("    program: {}", safe_inline(&program));
+    println!("    args:    [{}]", safe_inline(&argv_args.join(", ")));
+    if matches!(wf.invocation, Invocation::ManagerRun { .. }) {
+        println!("    the package manager resolves the script body itself;");
+        println!("    Oprava never reads, rewrites or interpolates it.");
     }
     println!("  working directory: {}", wf.working_dir_label());
     println!("  required tools:    {}", wf.required_tools.join(", "));
@@ -136,9 +170,12 @@ pub fn show_explain(report: &DiscoveryReport, wf: &Workflow, json: bool) -> i32 
         }
         println!("    (values are never read or displayed)");
     }
-    println!("  discovered via: {}", wf.discovered_via);
+    println!("  discovered via: {}", safe_inline(&wf.discovered_via));
     println!();
-    println!("Check readiness with `oprava check {}`.", wf.name);
+    println!(
+        "Check readiness with `oprava check {}`.",
+        safe_inline(&wf.name)
+    );
     0
 }
 
@@ -226,7 +263,11 @@ pub fn show_check(report: &DiscoveryReport, targets: &[&Workflow], json: bool) -
 
     print_header("Prerequisites", &report.root);
     for (wf, tools) in &computed {
-        println!("  {} — {}", wf.name, wf.provenance());
+        println!(
+            "  {} — {}",
+            safe_inline(&wf.name),
+            safe_inline(&wf.provenance())
+        );
         for (tool, present) in tools {
             if *present {
                 println!("    ok: {tool} found on PATH");
@@ -245,8 +286,8 @@ pub fn show_check(report: &DiscoveryReport, targets: &[&Workflow], json: bool) -
         for issue in &report.issues {
             println!(
                 "  ! {} is malformed: {}",
-                issue.file.display(),
-                issue.message
+                safe_inline(&issue.file.display().to_string()),
+                safe_inline(&issue.message)
             );
         }
         println!();
@@ -291,7 +332,7 @@ pub fn run_interactive(report: &DiscoveryReport, wf: &Workflow) -> i32 {
     if !missing.is_empty() {
         eprintln!(
             "oprava: refusing to run {0}: required tools missing",
-            wf.name
+            safe_inline(&wf.name)
         );
         for tool in &missing {
             eprintln!("  missing: {tool}");
@@ -315,13 +356,13 @@ pub fn run_interactive(report: &DiscoveryReport, wf: &Workflow) -> i32 {
     let _ = report;
     println!("Oprava will run this workflow in your project:");
     println!();
-    println!("  workflow: {}", wf.name);
+    println!("  workflow: {}", safe_inline(&wf.name));
     println!("  project:  {}", report.root.display());
-    println!("  program:  {}", planned.program);
-    println!("  args:     [{}]", planned.args.join(", "));
+    println!("  program:  {}", safe_inline(&planned.program));
+    println!("  args:     [{}]", safe_inline(&planned.args.join(", ")));
     println!("  in directory: {}", planned.working_dir.display());
     println!();
-    println!("  full command: {}", planned.preview());
+    println!("  full command: {}", safe_inline(&planned.preview()));
     println!();
     println!("  WARNING: approval is informed consent, not sandboxing.");
     println!("  If you approve, this command runs with your own user permissions");
@@ -367,9 +408,39 @@ pub fn run_interactive(report: &DiscoveryReport, wf: &Workflow) -> i32 {
             128 + signal
         }
         RunOutcome::SpawnFailed { program, message } => {
-            eprintln!("oprava: could not start {program}: {message}");
+            eprintln!(
+                "oprava: could not start {}: {}",
+                safe_inline(program),
+                message
+            );
             eprintln!("  (nothing was executed)");
             127
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::safe_inline;
+
+    #[test]
+    fn safe_inline_escapes_control_characters() {
+        // A hostile name containing a screen-clear escape: the escape
+        // sequence text uses only plain ASCII here so this source line
+        // itself stays trivially inspectable.
+        let esc = char::from_u32(0x1b).unwrap();
+        let hostile = format!("evil{esc}clear{esc}red");
+        assert_eq!(safe_inline(&hostile), "evil\\u{1b}clear\\u{1b}red");
+    }
+
+    #[test]
+    fn safe_inline_escapes_newlines_and_keeps_plain_text() {
+        assert_eq!(safe_inline("a\nb\rc\td"), "a\\nb\\rc\\td");
+        assert_eq!(safe_inline("plain-name-123"), "plain-name-123");
+    }
+
+    #[test]
+    fn safe_inline_escapes_c1_and_del() {
+        assert_eq!(safe_inline("\u{7f}\u{85}"), "\\u{7f}\\u{85}");
     }
 }
