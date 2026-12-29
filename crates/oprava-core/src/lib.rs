@@ -97,6 +97,20 @@ impl fmt::Display for Ecosystem {
     }
 }
 
+/// An npm-family pre/post hook script that the package manager may run
+/// automatically around another script (e.g. `prebuild` before `build`).
+/// The body is display-only: Oprava never executes or rewrites it —
+/// it is surfaced so the user can see hidden executions before approving.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct HookScript {
+    /// "pre" or "post".
+    pub position: String,
+    /// The hook's own script name, e.g. "prebuild".
+    pub name: String,
+    /// The hook body exactly as defined in package.json.
+    pub body: String,
+}
+
 /// A single discovered workflow. Every field is derivable from the project's
 /// own files; nothing is invented.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -128,6 +142,13 @@ pub struct Workflow {
     pub discovered_via: String,
     /// The package manager a Node.js workflow belongs to, when known.
     pub package_manager: Option<String>,
+    /// Script body for `ManagerRun` workflows, exactly as written in the
+    /// project file. Display-only (escaped); never executed or rewritten
+    /// by Oprava — the package manager resolves and executes it itself.
+    pub script_body: Option<String>,
+    /// npm-family pre/post hooks the package manager may run automatically
+    /// around this script (e.g. `prebuild`/`postbuild` for `build`).
+    pub hooks: Vec<HookScript>,
 }
 
 impl Workflow {
@@ -397,6 +418,8 @@ mod tests {
             env_names: vec![],
             discovered_via: "test".into(),
             package_manager: None,
+            script_body: None,
+            hooks: Vec::new(),
         };
         assert_eq!(w.working_dir_label(), "project root");
         w.working_dir = PathBuf::from("crates/foo");

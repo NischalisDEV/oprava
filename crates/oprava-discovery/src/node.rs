@@ -12,7 +12,7 @@
 
 use crate::node::internal::{PackageJson, RawPackageJson};
 use oprava_core::{
-    extract_env_names, DiscoveryReport, Ecosystem, Invocation, ParseIssue, Workflow,
+    extract_env_names, DiscoveryReport, Ecosystem, HookScript, Invocation, ParseIssue, Workflow,
 };
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -123,13 +123,37 @@ fn register_package(
     };
 
     let scripts: BTreeMap<String, Option<String>> = parsed.scripts.clone().unwrap_or_default();
-    for (name, command) in scripts {
-        // Skip empty/absent scripts; the body is never executed by Oprava —
-        // the package manager resolves it.
-        let body = match command {
-            Some(c) if !c.trim().is_empty() => c,
-            _ => continue,
-        };
+    // Non-empty scripts, in stable (sorted) map order.
+    let bodies: Vec<(String, String)> = scripts
+        .iter()
+        .filter_map(|(name, command)| {
+            command
+                .as_ref()
+                .filter(|c| !c.trim().is_empty())
+                .map(|c| (name.clone(), c.clone()))
+        })
+        .collect();
+    for (name, body) in bodies {
+        // npm-family managers run `pre<script>`/`post<script>` hooks
+        // around `<script>` automatically (npm always; pnpm only with
+        // enable-pre-post-scripts; yarn classic and bun yes). Surface
+        // those hidden executions on the workflow itself. Empty hook
+        // bodies are ignored, matching the skip rule for scripts.
+        let mut hooks = Vec::new();
+        for position in ["pre", "post"] {
+            let hook_name = format!("{position}{name}");
+            if let Some(hook_body) = scripts
+                .get(&hook_name)
+                .and_then(|v| v.as_ref())
+                .filter(|c| !c.trim().is_empty())
+            {
+                hooks.push(HookScript {
+                    position: position.into(),
+                    name: hook_name,
+                    body: hook_body.clone(),
+                });
+            }
+        }
         // Names are stable JSON map keys, so line lookup is exact-string.
         let line = find_script_line(raw, &name);
         let summary = parsed.description.clone().filter(|_| name == "start");
@@ -153,6 +177,8 @@ fn register_package(
                 "script {name:?} defined in package.json scripts of this package"
             ),
             package_manager: Some(pm.clone()),
+            script_body: Some(body),
+            hooks,
         });
     }
     Some(pm)
@@ -542,5 +568,53 @@ mod tests {
         let raw = "{\n  \"scripts\": {\n    \"build\": \"x\"\n  }\n}";
         assert_eq!(find_script_line(raw, "build"), Some(3));
         assert_eq!(find_script_line(raw, "missing"), None);
+    }
+
+    #[test]
+    fn script_bodies_and_pre_post_hooks_captured() {
+        // npm-family managers run `pre<script>` / `post<script>` hooks
+        // around `<script>` automatically (npm always; pnpm only with
+        // enable-pre-post-scripts; yarn classic yes; bun yes). Discovery
+        // must surface those hidden executions on the workflow itself.
+        let tmp = temp_root();
+        write(
+            tmp.path(),
+            "package.json",
+            r#"{"scripts": {
+                "build": "vite build",
+                "prebuild": "echo pre",
+                "postbuild": "echo post"
+            }}"#,
+        );
+        let rep = discover_at(tmp.path());
+        let w = rep.find("build").unwrap();
+        assert_eq!(w.script_body.as_deref(), Some("vite build"));
+        assert_eq!(w.hooks.len(), 2, "hooks: {:?}", w.hooks);
+        assert_eq!(w.hooks[0].position, "pre");
+        assert_eq!(w.hooks[0].name, "prebuild");
+        assert_eq!(w.hooks[0].body, "echo pre");
+        assert_eq!(w.hooks[1].position, "post");
+        assert_eq!(w.hooks[1].name, "postbuild");
+        assert_eq!(w.hooks[1].body, "echo post");
+        // The hook scripts stay runnable workflows in their own right.
+        assert!(rep.find("prebuild").is_some());
+        assert!(rep.find("postbuild").is_some());
+    }
+
+    #[test]
+    fn no_hooks_and_empty_hook_bodies_ignored() {
+        let tmp = temp_root();
+        write(
+            tmp.path(),
+            "package.json",
+            r#"{"scripts": {"test": "jest", "pretest": "  "}}"#,
+        );
+        let rep = discover_at(tmp.path());
+        let w = rep.find("test").unwrap();
+        assert_eq!(w.script_body.as_deref(), Some("jest"));
+        assert!(
+            w.hooks.is_empty(),
+            "an empty pre-hook body must not be reported as a hook"
+        );
     }
 }
