@@ -54,19 +54,26 @@ fn select_workflow<'a>(
                         report
                             .workflows
                             .iter()
-                            .map(|w| w.name.clone())
+                            .map(|w| ui::safe_inline(&w.name))
                             .collect::<Vec<_>>()
                             .join(", ")
                     )
                 }
             }
-            1..=3 => format!("did you mean: {}?", suggestions.join(" or ")),
+            1..=3 => format!(
+                "did you mean: {}?",
+                suggestions
+                    .iter()
+                    .map(|s| ui::safe_inline(s))
+                    .collect::<Vec<_>>()
+                    .join(" or ")
+            ),
             _ => format!(
                 "did you mean one of: {}?",
                 suggestions
                     .iter()
                     .take(3)
-                    .cloned()
+                    .map(|s| ui::safe_inline(s))
                     .collect::<Vec<_>>()
                     .join(", ")
             ),

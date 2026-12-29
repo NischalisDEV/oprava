@@ -38,7 +38,11 @@ impl Invocation {
                 s
             }
             Invocation::ManagerRun { manager, script } => {
-                format!("{manager} run {script}")
+                if script.starts_with('-') {
+                    format!("{manager} run -- {script}")
+                } else {
+                    format!("{manager} run {script}")
+                }
             }
         }
     }
@@ -48,7 +52,19 @@ impl Invocation {
         match self {
             Invocation::Argv { program, args } => (program.clone(), args.clone()),
             Invocation::ManagerRun { manager, script } => {
-                (manager.clone(), vec!["run".into(), script.clone()])
+                // A script name starting with '-' would be parsed as a flag
+                // by the package manager's CLI (`npm run -v` prints npm's
+                // version, the script never runs). npm-family managers
+                // accept `run -- <name>` (verified with npm 11; assumed for
+                // pnpm/yarn/bun which share the run-subcommand convention).
+                if script.starts_with('-') {
+                    (
+                        manager.clone(),
+                        vec!["run".into(), "--".into(), script.clone()],
+                    )
+                } else {
+                    (manager.clone(), vec!["run".into(), script.clone()])
+                }
             }
         }
     }
@@ -334,6 +350,33 @@ mod tests {
         };
         assert_eq!(mr.preview(), "pnpm run test");
         assert_eq!(mr.argv().1, vec!["run".to_string(), "test".to_string()]);
+    }
+
+    #[test]
+    fn manager_run_guards_dash_leading_script_names() {
+        // `npm run -v` prints npm's version (the name is eaten as a flag);
+        // `npm run -- -v` runs the script (verified with npm 11). The argv
+        // and the preview must therefore insert a `--` guard whenever the
+        // script name starts with '-'.
+        let mr = Invocation::ManagerRun {
+            manager: "npm".into(),
+            script: "-v".into(),
+        };
+        assert_eq!(mr.preview(), "npm run -- -v");
+        assert_eq!(
+            mr.argv(),
+            (
+                "npm".to_string(),
+                vec!["run".to_string(), "--".to_string(), "-v".to_string()]
+            )
+        );
+        // Ordinary names stay untouched.
+        let plain = Invocation::ManagerRun {
+            manager: "npm".into(),
+            script: "build".into(),
+        };
+        assert_eq!(plain.preview(), "npm run build");
+        assert_eq!(plain.argv().1, vec!["run".to_string(), "build".to_string()]);
     }
 
     #[test]
