@@ -557,6 +557,146 @@ fn check_json_output() {
 
 // ---------- outside a project ----------
 
+// ---------- doctor ----------
+
+/// Doctor must report a missing required tool and unset `.env.example`
+/// NAMES — and must never print an env VALUE.
+#[test]
+fn doctor_reports_missing_tool_and_unset_env_names() {
+    let tmp = tempfile::tempdir().unwrap();
+    write(
+        tmp.path(),
+        "package.json",
+        r#"{"scripts": {"x": "echo x"}, "engines": {"node": ">=18"}, "dependencies": {"left-pad": "1.0.0"}}"#,
+    );
+    write(
+        tmp.path(),
+        ".env.example",
+        "# example env file\nAPI_URL=https://example.invalid\nexport STRIPE_KEY=\n",
+    );
+    let empty_dir = tempfile::tempdir().unwrap();
+    let out = oprava()
+        .current_dir(tmp.path())
+        .env("PATH", empty_dir.path())
+        .env("API_URL", "super-secret-value-xyz")
+        .arg("doctor")
+        .assert()
+        .failure()
+        .get_output()
+        .stdout
+        .clone();
+    let text = String::from_utf8_lossy(&out).to_string();
+    assert!(text.contains("Doctor"));
+    assert!(
+        text.contains("missing: npm"),
+        "the workflow-required npm must be reported missing; got: {text:?}"
+    );
+    assert!(
+        text.contains("API_URL is set"),
+        "set env names must be reported; got: {text:?}"
+    );
+    assert!(
+        text.contains("STRIPE_KEY is not set"),
+        "unset .env.example names must be reported; got: {text:?}"
+    );
+    assert!(
+        !text.contains("super-secret-value-xyz"),
+        "env VALUES must never be printed; got: {text:?}"
+    );
+    assert!(
+        text.contains("node_modules"),
+        "declared-but-uninstalled dependencies must be flagged; got: {text:?}"
+    );
+}
+
+/// Doctor compares installed versions against declared requirements
+/// (package.json engines.node, Cargo.toml rust-version) using --version
+/// probes with a fixed argv.
+#[test]
+#[cfg(unix)]
+fn doctor_reports_version_requirement_problems() {
+    let bin = tempfile::tempdir().unwrap();
+    let node = bin.path().join("node");
+    fs::write(&node, "#!/bin/sh\necho 'v16.2.0'\n").unwrap();
+    make_executable(&node);
+    let npm = bin.path().join("npm");
+    fs::write(&npm, "#!/bin/sh\necho 'npm 9.0.0'\n").unwrap();
+    make_executable(&npm);
+    let rustc = bin.path().join("rustc");
+    fs::write(
+        &rustc,
+        "#!/bin/sh\necho 'rustc 1.60.0 (000000000 2024-01-01)'\n",
+    )
+    .unwrap();
+    make_executable(&rustc);
+
+    let tmp = tempfile::tempdir().unwrap();
+    write(
+        tmp.path(),
+        "package.json",
+        r#"{"scripts": {"x": "echo x"}, "engines": {"node": ">=18"}}"#,
+    );
+    write(
+        tmp.path(),
+        "Cargo.toml",
+        "[package]\nname = \"app\"\nrust-version = \"1.75\"\n",
+    );
+    let old_path = std::env::var("PATH").unwrap_or_default();
+    let out = oprava()
+        .current_dir(tmp.path())
+        .env("PATH", format!("{}:{}", bin.path().display(), old_path))
+        .arg("doctor")
+        .assert()
+        .failure()
+        .get_output()
+        .stdout
+        .clone();
+    let text = String::from_utf8_lossy(&out).to_string();
+    assert!(
+        text.contains("v16.2.0") && text.contains(">=18"),
+        "the installed node version and the requirement must be shown; got: {text:?}"
+    );
+    assert!(
+        text.contains("does not satisfy"),
+        "the engines.node violation must be reported; got: {text:?}"
+    );
+    assert!(
+        text.contains("1.60.0") && text.contains("1.75"),
+        "the installed rustc and rust-version must be shown; got: {text:?}"
+    );
+}
+
+/// `--json doctor` emits valid JSON; env names carry set/unset flags and
+/// values are never included.
+#[test]
+fn doctor_json_output() {
+    let tmp = tempfile::tempdir().unwrap();
+    write(tmp.path(), "package.json", r#"{"scripts": {"x": "echo x"}}"#);
+    write(tmp.path(), ".env.example", "A=\nB=\n");
+    let out = oprava()
+        .current_dir(tmp.path())
+        .arg("--json")
+        .arg("doctor")
+        .env("A", "value-never-printed-xyz")
+        .assert()
+        .get_output()
+        .stdout
+        .clone();
+    let text = String::from_utf8_lossy(&out).to_string();
+    assert!(
+        !text.contains("value-never-printed-xyz"),
+        "env VALUES must never appear in JSON either; got: {text:?}"
+    );
+    let v: serde_json::Value = serde_json::from_slice(&out).expect("valid JSON");
+    assert_eq!(v["ok"].as_bool(), Some(false), "unset B is a problem");
+    let env = v["env_example"].as_array().unwrap();
+    assert_eq!(env.len(), 2);
+    assert_eq!(env[0]["name"], serde_json::json!("A"));
+    assert_eq!(env[0]["set"], serde_json::json!(true));
+    assert_eq!(env[1]["name"], serde_json::json!("B"));
+    assert_eq!(env[1]["set"], serde_json::json!(false));
+}
+
 #[test]
 fn outside_project_fails_with_hint() {
     let tmp = tempfile::tempdir().unwrap();
