@@ -225,6 +225,8 @@ fn register_cargo_workflows(info: &CargoInfo, rel_dir: &str, report: &mut Discov
                 source.display()
             ),
             package_manager: None,
+            script_body: None,
+            hooks: Vec::new(),
         });
     }
 }

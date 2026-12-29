@@ -137,6 +137,8 @@ mod tests {
             env_names: vec![],
             discovered_via: "t".into(),
             package_manager: None,
+            script_body: None,
+            hooks: Vec::new(),
         };
         report.workflows.push(mk("build"));
         report.workflows.push(mk("build"));
