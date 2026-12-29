@@ -601,8 +601,8 @@ fn run_ambiguous_answer_declines() {
 // ---------- interactive terminal semantics (process groups) ----------
 
 /// Like `run_in_pty`, but input is typed in TIMED CHUNKS and the whole run
-/// is bounded by a deadline. `None` means the run never finished within
-/// the deadline (a child stopped by SIGTTIN, or one that never received
+/// is bounded by a deadline. `None` means the run never finished within the
+/// deadline (a child stopped by SIGTTIN, or one that never received
 /// the terminal ^C, hangs exactly like that).
 #[cfg(unix)]
 fn run_in_pty_chunked(
@@ -795,6 +795,161 @@ fn make_executable(p: &Path) {
 }
 
 // ---------- --cwd flag ----------
+
+// ---------- output sanitization & dash-leading names ----------
+
+/// A hostile package.json can define a script whose NAME contains terminal
+/// control characters (screen-clear, fake prompt lines, colors). Oprava's
+/// human output must never emit them raw: a repo must not be able to
+/// rewrite the approval screen or forge prompt lines.
+#[test]
+fn ansi_escapes_in_script_names_are_neutralized_in_list() {
+    let tmp = tempfile::tempdir().unwrap();
+    write(
+        tmp.path(),
+        "package.json",
+        r#"{"scripts": {"\u001b[2Jevil\u001b[0m": "echo hi"}}"#,
+    );
+    let out = oprava()
+        .current_dir(tmp.path())
+        .arg("list")
+        .assert()
+        .success()
+        .get_output()
+        .stdout
+        .clone();
+    let text = String::from_utf8_lossy(&out).to_string();
+    assert!(
+        !text.contains('\u{1b}'),
+        "raw ESC must not appear in oprava's output; got: {text:?}"
+    );
+    assert!(
+        text.contains("\\u{1b}"),
+        "the escaped form \\u{{1b}} should be shown instead; got: {text:?}"
+    );
+}
+
+#[test]
+fn ansi_escapes_in_script_names_are_neutralized_in_explain() {
+    let tmp = tempfile::tempdir().unwrap();
+    write(
+        tmp.path(),
+        "package.json",
+        r#"{"scripts": {"\u001b[2Jevil\u001b[0m": "echo hi"}}"#,
+    );
+    let out = oprava()
+        .current_dir(tmp.path())
+        .arg("explain")
+        .arg("\u{1b}[2Jevil\u{1b}[0m")
+        .assert()
+        .success()
+        .get_output()
+        .stdout
+        .clone();
+    let text = String::from_utf8_lossy(&out).to_string();
+    assert!(
+        !text.contains('\u{1b}'),
+        "raw ESC must not appear in oprava's output; got: {text:?}"
+    );
+    assert!(
+        text.contains("\\u{1b}"),
+        "the escaped form \\u{{1b}} should be shown instead; got: {text:?}"
+    );
+}
+
+/// The approval screen must not be spoofable either: the workflow name is
+/// repo-controlled text rendered before the prompt.
+/// Unix only: needs a PTY.
+#[test]
+#[cfg(unix)]
+fn approval_screen_not_spoofable_by_control_chars() {
+    let bin = fake_pm_bin(0);
+    let tmp = tempfile::tempdir().unwrap();
+    write(
+        tmp.path(),
+        "package.json",
+        r#"{"scripts": {"\u001b[2J\u001b[31mspoof\u001b[0m": "echo hi"}, "packageManager": "pnpm@9"}"#,
+    );
+    let (code, stdout, _stderr) = run_in_pty_prepend(
+        tmp.path(),
+        &["run", "\u{1b}[2J\u{1b}[31mspoof\u{1b}[0m"],
+        "n\n",
+        &bin,
+    );
+    assert_ne!(code, 0);
+    assert!(
+        stdout.contains("Declined. Nothing was executed."),
+        "stdout was: {stdout}"
+    );
+    assert!(
+        !stdout.contains('\u{1b}'),
+        "raw ESC must not appear even on the approval screen; got: {stdout:?}"
+    );
+    assert!(
+        stdout.contains("\\u{1b}"),
+        "the escaped form should be shown instead; got: {stdout:?}"
+    );
+}
+
+/// Script names starting with '-' must work end to end: the CLI accepts
+/// them after `--`, and the package-manager argv gains a `--` so the
+/// manager's flag parser cannot eat the name (verified with npm 11:
+/// `npm run -v` prints npm's version; `npm run -- -v` runs the script).
+#[test]
+fn dash_leading_script_name_supported_via_separator() {
+    let tmp = tempfile::tempdir().unwrap();
+    write(
+        tmp.path(),
+        "package.json",
+        r#"{"scripts": {"-v": "echo hi"}}"#,
+    );
+    oprava()
+        .current_dir(tmp.path())
+        .arg("explain")
+        .arg("--")
+        .arg("-v")
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("Workflow: -v"))
+        .stdout(predicate::str::contains("args:    [run, --, -v]"));
+}
+
+/// End to end: `oprava run -- -v` must execute and the manager must
+/// receive `run -- -v` (the shim prints its arguments).
+/// Unix only: the PTY harness shells out to `script`.
+#[test]
+#[cfg(unix)]
+fn dash_leading_script_name_runs_with_separator() {
+    let bin = fake_pm_bin_echo_args();
+    let tmp = tempfile::tempdir().unwrap();
+    write(
+        tmp.path(),
+        "package.json",
+        r#"{"scripts": {"-v": "echo hi"}, "packageManager": "pnpm@9"}"#,
+    );
+    let (code, stdout, _stderr) = run_in_pty_prepend(tmp.path(), &["run", "--", "-v"], "y\n", &bin);
+    assert_eq!(code, 0, "approved run must succeed; stdout: {stdout}");
+    assert!(
+        stdout.contains("full command: pnpm run -- -v"),
+        "the exact plan must show the -- guard; got: {stdout}"
+    );
+    assert!(
+        stdout.contains("ARGV:run -- -v"),
+        "the manager must receive [run, --, -v]; got: {stdout}"
+    );
+}
+
+#[cfg(unix)]
+fn fake_pm_bin_echo_args() -> std::path::PathBuf {
+    let bin = tempfile::tempdir().unwrap();
+    let script = bin.path().join("pnpm");
+    fs::write(&script, "#!/bin/sh\nprintf 'ARGV:%s\\n' \"$*\"\nexit 0\n").unwrap();
+    make_executable(&script);
+    // Leak the tempdir: the binary must outlive this function for the test.
+    let path = bin.path().to_path_buf();
+    std::mem::forget(bin);
+    path
+}
 
 #[test]
 fn cwd_flag_uses_current_dir() {
