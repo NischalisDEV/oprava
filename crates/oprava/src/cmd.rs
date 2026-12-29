@@ -136,10 +136,6 @@ pub fn dispatch(cli: Cli) -> i32 {
                 Ok(r) => r,
                 Err(e) => return ui::fail(&e),
             };
-            let wf = match select_workflow(&report, name) {
-                Ok(w) => w,
-                Err(e) => return ui::fail(&e),
-            };
             // Forward the extra arguments the user passed after `--`.
             // clap may or may not keep the separator in the trailing
             // values depending on where it appeared; normalize by dropping
@@ -148,6 +144,36 @@ pub fn dispatch(cli: Cli) -> i32 {
             if forwarded.first().map(String::as_str) == Some("--") {
                 forwarded.remove(0);
             }
+            let wf = match name {
+                Some(n) => match select_workflow(&report, n) {
+                    Ok(w) => w,
+                    Err(e) => return ui::fail(&e),
+                },
+                None => {
+                    // No name given: pick from the discovered workflows on
+                    // an interactive terminal; without a terminal this
+                    // fails closed (nothing is listed, nothing runs).
+                    if report.workflows.is_empty() {
+                        return ui::fail(&OpravaError::with_hint(
+                            "no workflows discovered in this project",
+                            "oprava run needs a workflow name; discovery found none to pick",
+                        ));
+                    }
+                    if !oprava_exec::stdin_is_interactive() {
+                        return ui::fail(&OpravaError::with_hint(
+                            "cannot pick a workflow: no name given and stdin is not an interactive terminal",
+                            "pass a workflow name (oprava run <name>), or run in a terminal to pick from a list",
+                        ));
+                    }
+                    match ui::pick_workflow(&report) {
+                        Some(w) => w,
+                        None => {
+                            println!("Aborted. Nothing was executed.");
+                            return 1;
+                        }
+                    }
+                }
+            };
             ui::run_interactive(&report, wf, &forwarded)
         }
     }

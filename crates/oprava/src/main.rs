@@ -69,8 +69,9 @@ enum Commands {
     /// Show the exact command (including any forwarded extra arguments),
     /// then ask for approval and run it.
     Run {
-        /// Workflow name to run.
-        name: String,
+        /// Workflow name to run; omit to pick from the discovered
+        /// workflows on an interactive terminal.
+        name: Option<String>,
         /// Extra arguments forwarded to the workflow after `--` (shown in
         /// the approval plan before anything executes).
         #[arg(trailing_var_arg = true)]
