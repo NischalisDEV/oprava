@@ -48,7 +48,7 @@ pub fn show_discover(report: &DiscoveryReport, json: bool) -> i32 {
     }
     println!();
     println!("Run `oprava list` to see the workflows, or `oprava explain <name>` for one.");
-    0
+    0;
 }
 
 // ---------- list ----------
@@ -145,51 +145,16 @@ pub fn show_explain(report: &DiscoveryReport, wf: &Workflow, json: bool) -> i32 
 // ---------- check ----------
 
 /// Check that every required tool resolves on PATH. Returns per-tool outcomes.
+/// Uses the SAME resolver as execution (`oprava_exec::resolve_program`), so
+/// `check` and `run` can never disagree about what exists.
 pub fn tool_presence(tools: &[String]) -> Vec<(String, bool)> {
     tools
         .iter()
         .map(|t| {
-            let found = which_program(t).is_some();
+            let found = oprava_exec::resolve_program(t).is_some();
             (t.clone(), found)
         })
         .collect()
-}
-
-fn which_program(program: &str) -> Option<std::path::PathBuf> {
-    let path_var = std::env::var_os("PATH")?;
-    for dir in std::env::split_paths(&path_var) {
-        for candidate in executable_candidates(&dir, program) {
-            if is_executable(&candidate) {
-                return Some(candidate);
-            }
-        }
-    }
-    None
-}
-
-fn executable_candidates(dir: &Path, program: &str) -> Vec<std::path::PathBuf> {
-    let mut out = vec![dir.join(program)];
-    if cfg!(windows) {
-        // cargo-fmt, npm, node etc. resolve via .exe/.cmd/.bat shims
-        for ext in [".exe", ".cmd", ".bat"] {
-            out.push(dir.join(format!("{program}{ext}")));
-        }
-    }
-    out
-}
-
-fn is_executable(path: &Path) -> bool {
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::metadata(path)
-            .map(|m| m.is_file() && (m.permissions().mode() & 0o111 != 0))
-            .unwrap_or(false)
-    }
-    #[cfg(windows)]
-    {
-        path.is_file()
-    }
 }
 
 /// Installation hint for a missing tool, when we know one.
