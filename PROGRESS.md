@@ -102,7 +102,6 @@ tolerance (`| head` exits 0).
 
 ## Known bugs / limitations (honest list)
 
-- Cargo workspaces member globs (`"crates/*"`) not expanded.
 - Makefile/pyproject/Make/GitHub-Actions ecosystems not discovered yet.
 - Windows code paths compile for the Windows target and are designed for
   CI exercise, but CI has not run yet (see Publishing state) and they are
@@ -112,9 +111,21 @@ tolerance (`| head` exits 0).
 - macOS x86_64 binary is cross-built on an arm64 runner and not
   smoke-tested.
 - `list` on huge monorepos scans one nesting level only (by design).
-- TOML parsing is hand-rolled (tables + key=value) — exotic valid TOML
-  (multi-line strings, inline tables) is ignored rather than parsed.
 - The `--cwd` flag must precede the subcommand (clap global flag order).
+
+## Hardening log (Phase 1–3; resumed 2026-12-30)
+
+Phase 1 (5 bugs) is fully pushed and locally verified (fmt clean; clippy
+-D warnings clean; cargo test --workspace --locked: 89 passed, 0 failed):
+
+- Bug 1 cargo lint→clippy: fc0467b; bug 2 PATH resolver: a49fb38+40db9f8+
+  d2fc677+b91f44f; bug 3 foreground process group: 0e9e64c+8a795ee; bug 4
+  real TOML parsing + member globs/exclude: d9ef6a3+719deef+937130d; bug 5
+  control-char neutralization + `--` guard: bc9bfa7+1b39d42.
+- Item 0 (push the missing bug 5 CLI tests): DONE, commit 43fa95f, blob
+  verified byte-exact against the locally tested file. NEXT: item 6 —
+  show script bodies and pre/post hooks (escaped) in explain and before
+  approval.
 
 ## Next steps (post-v0.1, not promised)
 
