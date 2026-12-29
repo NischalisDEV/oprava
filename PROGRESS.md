@@ -24,7 +24,7 @@ oprava/
     ├── oprava-core/          # Workflow model, Invocation (Argv|ManagerRun),
     │                         # DiscoveryReport, ParseIssue, OpravaError,
     │                         # extract_env_names (names never values)
-    ├── oprava-discovery/     # node.rs + rust.rs adapters + orchestration,
+    ├── oprava-discovery/     # node.rs + rust.rs + misc.rs adapters,
     │                         # dedupe, workspace-root climb
     ├── oprava-exec/          # approval gate (TTY-checked, fail closed),
     │                         # argv execution, signal forwarding, exit codes,
@@ -37,10 +37,12 @@ oprava/
 
 - Discovery: package.json scripts; workspaces (list+mapping form),
   pnpm-workspace.yaml members and one level of nested packages;
-  Cargo.toml standard verbs; Cargo workspace members; per-package working
-  dirs; duplicate-name demotion; malformed file reporting (never fatal);
-  env-var NAME extraction ($VAR, ${VAR}, %VAR%); the workspace root is
-  found from member subfolders too (root lockfile governs the PM).
+  Cargo.toml standard verbs; Cargo workspace members; Makefile targets
+  with recipes; justfile recipes; pyproject.toml [tool.poe.tasks];
+  docker-compose services; per-package working dirs; duplicate-name
+  demotion; malformed file reporting (never fatal); env-var NAME
+  extraction ($VAR, ${VAR}, %VAR%); the workspace root is found from
+  member subfolders too (root lockfile governs the PM).
 - PM detection: packageManager field → lockfile (pnpm/yarn/npm/bun) → npm;
   workspace members inherit the root's manager.
 - Diagnostics: check / check <wf> with PATH resolution, missing-tool
@@ -108,7 +110,9 @@ tolerance (`| head` exits 0).
 
 ## Known bugs / limitations (honest list)
 
-- Makefile/pyproject/Make/GitHub-Actions ecosystems not discovered yet.
+- The hand-rolled Makefile/justfile/docker-compose parsers are honest
+  minimal subsets (documented in the module docs); exotic syntax is
+  skipped rather than misparsed.
 - Windows code paths compile for the Windows target and are designed for
   CI exercise, but CI has not run yet (see Publishing state) and they are
   not manually tested on a real Windows host.
@@ -196,12 +200,21 @@ Phase 1 (5 bugs) is fully pushed and locally verified (fmt clean; clippy
   above with root-relative names, and members run with the ROOT's package
   manager (pnpm via the root lockfile). Locally verified: fmt clean;
   clippy -D warnings clean; 122 tests passed, 0 failed.
-  NEXT: item 12 — discover Makefile, justfile, pyproject.toml and
-  docker-compose workflows (inert; nothing executes).
+- Item 12 (Makefile, justfile, pyproject.toml, docker-compose
+  discovery — all inert): DONE. Commits 73063d6 (the misc adapters:
+  make targets with recipes only, justfile recipes, poe tasks with
+  display-only bodies, compose services; honest minimal-subset parsers
+  with unit tests), 6c0bc18 (discover() wiring + is_project_root
+  recognizes the new files), 58eefa6+4929759 (Ecosystem grows
+  Make/Just/Python/Docker; cmd.rs hints name every readable file; a
+  byte-exact restore after the transcription dropped a dot) and
+  0dc30d9+cabcc0e (CLI tests per ecosystem; assertion updates for the
+  new hints; a byte-exact restore for one expect string). Locally
+  verified: fmt clean; clippy -D warnings clean; 132 tests passed,
+  0 failed. NEXT: LAST — sync README.md and SECURITY.md with what
+  really works; final report with the delivery table.
 
 ## Next steps (post-v0.1, not promised)
 
-- Expand Cargo member globs; nested node_modules excluded already.
-- Make / pyproject / docker-compose ecosystems.
 - Optional `--color` when TTY.
 - Linux aarch64 release builds via cross-compilation toolchain.
