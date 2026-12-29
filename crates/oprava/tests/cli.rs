@@ -671,7 +671,11 @@ fn doctor_reports_version_requirement_problems() {
 #[test]
 fn doctor_json_output() {
     let tmp = tempfile::tempdir().unwrap();
-    write(tmp.path(), "package.json", r#"{"scripts": {"x": "echo x"}}"#);
+    write(
+        tmp.path(),
+        "package.json",
+        r#"{"scripts": {"x": "echo x"}}"#,
+    );
     write(tmp.path(), ".env.example", "A=\nB=\n");
     let out = oprava()
         .current_dir(tmp.path())
