@@ -100,7 +100,15 @@ fn is_executable(path: &Path) -> bool {
     }
     #[cfg(windows)]
     {
+        // Windows executability is extension-based: only .exe/.cmd/.bat
+        // files can be spawned. A bare file (no extension) is not an
+        // executable, so `check` must not report it as a present tool and
+        // `run` must not try to spawn it.
         path.is_file()
+            && path.extension().and_then(|e| e.to_str()).is_some_and(|e| {
+                let e = e.to_ascii_lowercase();
+                e == "exe" || e == "cmd" || e == "bat"
+            })
     }
 }
 
@@ -406,7 +414,10 @@ mod tests {
     #[test]
     fn planned_command_builds_argv_no_shell() {
         let wf = workflow_with("echo", &["a", "b c"], "");
-        let pc = PlannedCommand::from_workflow(Path::new("/tmp"), &wf, &[]).unwrap();
+        // A real, existing root (not a hardcoded /tmp): the working directory
+        // must exist on every platform, including Windows.
+        let root = std::env::temp_dir();
+        let pc = PlannedCommand::from_workflow(&root, &wf, &[]).unwrap();
         assert_eq!(pc.program, "echo");
         assert_eq!(pc.args, vec!["a".to_string(), "b c".to_string()]);
         assert_eq!(pc.preview(), "echo a b c");
@@ -415,12 +426,10 @@ mod tests {
     #[test]
     fn planned_command_includes_forwarded_args() {
         let wf = workflow_with("echo", &["a"], "");
-        let pc = PlannedCommand::from_workflow(
-            Path::new("/tmp"),
-            &wf,
-            &["b".to_string(), "--flag".to_string()],
-        )
-        .unwrap();
+        let root = std::env::temp_dir();
+        let pc =
+            PlannedCommand::from_workflow(&root, &wf, &["b".to_string(), "--flag".to_string()])
+                .unwrap();
         assert_eq!(
             pc.args,
             vec!["a".to_string(), "b".to_string(), "--flag".to_string()]
@@ -431,7 +440,8 @@ mod tests {
     #[test]
     fn working_dir_escapes_root_refused() {
         let wf = workflow_with("echo", &[], "../outside");
-        let err = PlannedCommand::from_workflow(Path::new("/tmp"), &wf, &[]);
+        let root = std::env::temp_dir();
+        let err = PlannedCommand::from_workflow(&root, &wf, &[]);
         assert!(err.is_err());
         assert!(err.unwrap_err().contains("escapes the project root"));
     }
@@ -439,7 +449,8 @@ mod tests {
     #[test]
     fn missing_working_dir_refused() {
         let wf = workflow_with("echo", &[], "no/such/dir");
-        let err = PlannedCommand::from_workflow(Path::new("/tmp"), &wf, &[]);
+        let root = std::env::temp_dir();
+        let err = PlannedCommand::from_workflow(&root, &wf, &[]);
         assert!(err.unwrap_err().contains("does not exist"));
     }
 
@@ -537,18 +548,23 @@ mod tests {
     fn find_in_dirs_locates_executable_in_search_order() {
         let first = tempfile::tempdir().unwrap();
         let second = tempfile::tempdir().unwrap();
-        let tool = second.path().join("oprava-resolve-fixture");
+        // On Windows a file must carry an executable extension to be
+        // spawnable; the fixture name follows the platform so the positive
+        // assertions below hold on both.
+        let tool_name = if cfg!(windows) {
+            "oprava-resolve-fixture.cmd"
+        } else {
+            "oprava-resolve-fixture"
+        };
+        let tool = second.path().join(tool_name);
         std::fs::write(&tool, "#!/bin/sh\nexit 0\n").unwrap();
         make_executable(&tool);
         // First dir has nothing; second dir holds the tool → found there.
         let dirs = vec![first.path().to_path_buf(), second.path().to_path_buf()];
-        assert_eq!(
-            find_in_dirs("oprava-resolve-fixture", &dirs),
-            Some(tool.clone())
-        );
+        assert_eq!(find_in_dirs(tool_name, &dirs), Some(tool.clone()));
         // Reorder: still resolves to the one directory that has it.
         let dirs = vec![second.path().to_path_buf(), first.path().to_path_buf()];
-        assert_eq!(find_in_dirs("oprava-resolve-fixture", &dirs), Some(tool));
+        assert_eq!(find_in_dirs(tool_name, &dirs), Some(tool));
         // Non-executable files must not match.
         std::fs::write(second.path().join("oprava-plain-file"), "x").unwrap();
         assert_eq!(find_in_dirs("oprava-plain-file", &dirs), None);
