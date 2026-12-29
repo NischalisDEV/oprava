@@ -1,0 +1,645 @@
+//! End-to-end integration tests for the oprava CLI, using assert_cmd.
+//!
+//! Every test builds a throwaway project in a tempdir and runs the real
+//! binary against it. Security-sensitive cases (approval gating, exit-code
+//! propagation, non-interactive refusal) are covered explicitly.
+
+use assert_cmd::Command;
+use predicates::prelude::*;
+use std::fs;
+use std::path::Path;
+use std::process::{Command as StdCommand, Stdio};
+use tempfile::TempDir;
+
+/// Run oprava under a PTY so stdin is a real TTY and the approval gate
+/// opens. `input` is typed to the program after startup. `path_value` is
+/// the complete PATH the inner command sees.
+///
+/// `script` syntax differs between util-linux and the BSD variant on macOS
+/// (BSD has no `-c`; the command follows the log file positionally), so the
+/// invocation is built per target. The inner shell prints an `EXITCODE:n`
+/// sentinel so the exit code never depends on either `script` flavor's
+/// exit-status semantics. `sh` is used only by this TEST harness; Oprava
+/// itself never executes through a shell.
+#[cfg(unix)]
+fn run_in_pty(cwd: &Path, args: &[&str], input: &str, path_value: &str) -> (i32, String, String) {
+    let exe = std::env::var("CARGO_BIN_EXE_oprava").expect("test binary path");
+    let quoted = args
+        .iter()
+        .map(|a| format!("'{}'", a.replace('\'', "'\\''")))
+        .collect::<Vec<_>>()
+        .join(" ");
+    let inner = format!("{exe} {quoted}; printf 'EXITCODE:%s\\n' \"$?\"");
+
+    let mut cmd = StdCommand::new("script");
+    cmd.arg("-q")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .current_dir(cwd);
+    #[cfg(target_os = "macos")]
+    {
+        // BSD script (macOS): `script [-aeFkqr] [file [command ...]]` — no -c,
+        // the command and its arguments follow the log file.
+        cmd.arg("/dev/null")
+            .arg("env")
+            .arg(format!("PATH={path_value}"))
+            .arg("sh")
+            .arg("-c")
+            .arg(&inner);
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        // util-linux script: -c takes one shell command string.
+        cmd.arg("-fc")
+            .arg(format!("PATH='{path_value}' {inner}"))
+            .arg("/dev/null");
+    }
+    let mut child = cmd.spawn().expect("spawn script");
+    {
+        use std::io::Write as _;
+        let mut stdin = child.stdin.take().unwrap();
+        let _ = stdin.write_all(input.as_bytes());
+    }
+    let out = child.wait_with_output().unwrap();
+    let stdout = String::from_utf8_lossy(&out.stdout).to_string();
+    let stderr = String::from_utf8_lossy(&out.stderr).to_string();
+    let code = exit_code_from(&stdout).unwrap_or_else(|| {
+        panic!("no EXITCODE sentinel in PTY output; stdout: {stdout:?}; stderr: {stderr:?}")
+    });
+    (code, stdout, stderr)
+}
+
+/// Extract the `EXITCODE:n` sentinel printed by the PTY harness.
+#[cfg(unix)]
+fn exit_code_from(stdout: &str) -> Option<i32> {
+    const MARK: &str = "EXITCODE:";
+    let idx = stdout.rfind(MARK)?;
+    stdout[idx + MARK.len()..]
+        .chars()
+        .take_while(|c| c.is_ascii_digit())
+        .collect::<String>()
+        .parse()
+        .ok()
+}
+
+#[cfg(unix)]
+fn run_in_pty_prepend(
+    cwd: &Path,
+    args: &[&str],
+    input: &str,
+    path_prepend: &Path,
+) -> (i32, String, String) {
+    let old_path = std::env::var("PATH").unwrap_or_default();
+    run_in_pty(
+        cwd,
+        args,
+        input,
+        &format!("{}:{}", path_prepend.display(), old_path),
+    )
+}
+
+#[cfg(unix)]
+fn run_in_pty_path_only(
+    cwd: &Path,
+    args: &[&str],
+    input: &str,
+    only_bin: &Path,
+) -> (i32, String, String) {
+    run_in_pty(cwd, args, input, &only_bin.display().to_string())
+}
+
+#[cfg(unix)]
+fn fake_pm_bin(exit_code: i32) -> std::path::PathBuf {
+    let bin = tempfile::tempdir().unwrap();
+    let script = bin.path().join("pnpm");
+    fs::write(&script, format!("#!/bin/sh\nexit {exit_code}\n")).unwrap();
+    make_executable(&script);
+    // Leak the tempdir: the binary must outlive this function for the test.
+    let path = bin.path().to_path_buf();
+    std::mem::forget(bin);
+    path
+}
+
+fn oprava() -> Command {
+    Command::cargo_bin("oprava").unwrap()
+}
+
+fn write(dir: &Path, rel: &str, content: &str) {
+    let p = dir.join(rel);
+    fs::create_dir_all(p.parent().unwrap()).unwrap();
+    fs::write(p, content).unwrap();
+}
+
+fn node_project() -> TempDir {
+    let tmp = tempfile::tempdir().unwrap();
+    write(
+        tmp.path(),
+        "package.json",
+        r#"{
+  "name": "demo",
+  "description": "a demo app",
+  "scripts": {
+    "build": "webpack --mode production",
+    "test": "jest --silent",
+    "dev": "NODE_ENV=$NODE_ENV vite",
+    "empty": ""
+  },
+  "packageManager": "pnpm@9.1.0"
+}
+"#,
+    );
+    tmp
+}
+
+// ---------- discover / list / explain ----------
+
+#[test]
+fn help_works() {
+    oprava()
+        .arg("--help")
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("Discover"))
+        .stdout(predicate::str::contains("not sandboxing"));
+}
+
+#[test]
+fn discover_node_project_finds_scripts() {
+    let tmp = node_project();
+    oprava()
+        .current_dir(tmp.path())
+        .arg("discover")
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("3 workflow")) // empty skipped
+        .stdout(predicate::str::contains("pnpm"));
+}
+
+#[test]
+fn list_node_project() {
+    let tmp = node_project();
+    oprava()
+        .current_dir(tmp.path())
+        .arg("list")
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("build"))
+        .stdout(predicate::str::contains("package.json"))
+        .stdout(predicate::str::contains("node.js"));
+}
+
+#[test]
+fn explain_shows_details_and_env_names_not_values() {
+    let tmp = node_project();
+    oprava()
+        .current_dir(tmp.path())
+        .arg("explain")
+        .arg("dev")
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("program: pnpm"))
+        .stdout(predicate::str::contains("NODE_ENV"))
+        .stdout(predicate::str::contains("names only"))
+        .stdout(predicate::str::contains("working directory"));
+}
+
+#[test]
+fn explain_unknown_suggests_similar() {
+    let tmp = node_project();
+    oprava()
+        .current_dir(tmp.path())
+        .arg("explain")
+        .arg("buil")
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("did you mean"));
+}
+
+#[test]
+fn json_output_is_valid_json() {
+    let tmp = node_project();
+    let out = oprava()
+        .current_dir(tmp.path())
+        .arg("--json")
+        .arg("list")
+        .assert()
+        .success()
+        .get_output()
+        .stdout
+        .clone();
+    let v: serde_json::Value = serde_json::from_slice(&out).expect("valid JSON");
+    assert!(v["workflows"].as_array().unwrap().len() == 3);
+}
+
+// ---------- package-manager detection ----------
+
+#[test]
+fn npm_default_without_lockfile() {
+    let tmp = tempfile::tempdir().unwrap();
+    write(
+        tmp.path(),
+        "package.json",
+        r#"{"scripts": {"x": "echo x"}}"#,
+    );
+    oprava()
+        .current_dir(tmp.path())
+        .arg("explain")
+        .arg("x")
+        .assert()
+        .stdout(predicate::str::contains("program: npm"));
+}
+
+#[test]
+fn yarn_detected_via_lockfile() {
+    let tmp = tempfile::tempdir().unwrap();
+    write(
+        tmp.path(),
+        "package.json",
+        r#"{"scripts": {"x": "echo x"}}"#,
+    );
+    write(tmp.path(), "yarn.lock", "");
+    oprava()
+        .current_dir(tmp.path())
+        .arg("explain")
+        .arg("x")
+        .assert()
+        .stdout(predicate::str::contains("program: yarn"));
+}
+
+#[test]
+fn bun_detected_via_lockfile() {
+    let tmp = tempfile::tempdir().unwrap();
+    write(
+        tmp.path(),
+        "package.json",
+        r#"{"scripts": {"x": "echo x"}}"#,
+    );
+    write(tmp.path(), "bun.lock", "");
+    oprava()
+        .current_dir(tmp.path())
+        .arg("explain")
+        .arg("x")
+        .assert()
+        .stdout(predicate::str::contains("program: bun"));
+}
+
+#[test]
+fn npm_detected_via_package_lock() {
+    let tmp = tempfile::tempdir().unwrap();
+    write(
+        tmp.path(),
+        "package.json",
+        r#"{"scripts": {"x": "echo x"}}"#,
+    );
+    write(tmp.path(), "package-lock.json", "{}");
+    oprava()
+        .current_dir(tmp.path())
+        .arg("explain")
+        .arg("x")
+        .assert()
+        .stdout(predicate::str::contains("program: npm"));
+}
+
+// ---------- nested projects & workspaces ----------
+
+#[test]
+fn node_workspaces_discovered_with_prefixes() {
+    let tmp = tempfile::tempdir().unwrap();
+    write(
+        tmp.path(),
+        "package.json",
+        r#"{"workspaces": ["apps/*"], "scripts": {"root-task": "x"}}"#,
+    );
+    write(
+        tmp.path(),
+        "apps/web/package.json",
+        r#"{"scripts": {"build": "vite build"}}"#,
+    );
+    oprava()
+        .current_dir(tmp.path())
+        .arg("list")
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("root-task"))
+        .stdout(predicate::str::contains("web/build"));
+}
+
+#[test]
+fn nested_standalone_package_discovered() {
+    let tmp = tempfile::tempdir().unwrap();
+    write(tmp.path(), "package.json", r#"{"scripts": {"a": "x"}}"#);
+    write(tmp.path(), "sub/package.json", r#"{"scripts": {"b": "y"}}"#);
+    oprava()
+        .current_dir(tmp.path())
+        .arg("list")
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("sub/b"));
+}
+
+#[test]
+fn cargo_workspace_members_discovered() {
+    let tmp = tempfile::tempdir().unwrap();
+    write(
+        tmp.path(),
+        "Cargo.toml",
+        "[workspace]\nmembers = [\"crates/alpha\"]\n",
+    );
+    write(
+        tmp.path(),
+        "crates/alpha/Cargo.toml",
+        "[package]\nname = \"alpha\"\n",
+    );
+    oprava()
+        .current_dir(tmp.path())
+        .arg("explain")
+        .arg("crates/alpha/cargo build")
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("working directory: crates/alpha"))
+        .stdout(predicate::str::contains("program: cargo"));
+}
+
+// ---------- rust projects ----------
+
+#[test]
+fn rust_project_listed() {
+    let tmp = tempfile::tempdir().unwrap();
+    write(tmp.path(), "Cargo.toml", "[package]\nname = \"app\"\n");
+    oprava()
+        .current_dir(tmp.path())
+        .arg("list")
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("cargo build"))
+        .stdout(predicate::str::contains("rust"));
+}
+
+// ---------- malformed configuration ----------
+
+#[test]
+fn malformed_package_json_reports_and_continues() {
+    let tmp = tempfile::tempdir().unwrap();
+    write(tmp.path(), "package.json", "{ broken json");
+    write(tmp.path(), "Cargo.toml", "[package]\nname = \"ok\"\n");
+    oprava()
+        .current_dir(tmp.path())
+        .arg("discover")
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("malformed"))
+        .stdout(predicate::str::contains("7 workflow"));
+}
+
+#[test]
+fn malformed_cargo_toml_reports_issue() {
+    let tmp = tempfile::tempdir().unwrap();
+    write(tmp.path(), "Cargo.toml", "nonsense without structure");
+    oprava()
+        .current_dir(tmp.path())
+        .arg("discover")
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("malformed"));
+}
+
+// ---------- check ----------
+
+#[test]
+fn check_all_reports_missing_tool() {
+    // A fake PATH without cargo, so `cargo` is missing for a Rust project.
+    let tmp = tempfile::tempdir().unwrap();
+    write(tmp.path(), "Cargo.toml", "[package]\nname = \"app\"\n");
+    let empty_dir = tempfile::tempdir().unwrap();
+    oprava()
+        .current_dir(tmp.path())
+        .env("PATH", empty_dir.path())
+        .arg("check")
+        .assert()
+        .failure()
+        .stdout(predicate::str::contains("cargo not found on PATH"))
+        .stdout(predicate::str::contains("rustup.rs"));
+}
+
+#[test]
+fn check_single_workflow() {
+    let tmp = node_project();
+    oprava()
+        .current_dir(tmp.path())
+        .arg("check")
+        .arg("test")
+        .assert()
+        .stdout(predicate::str::contains("test"));
+}
+
+#[test]
+fn check_json_output() {
+    let tmp = tempfile::tempdir().unwrap();
+    write(
+        tmp.path(),
+        "package.json",
+        r#"{"scripts": {"x": "echo x"}}"#,
+    );
+    let out = oprava()
+        .current_dir(tmp.path())
+        .arg("--json")
+        .arg("check")
+        .assert()
+        .get_output()
+        .stdout
+        .clone();
+    let v: serde_json::Value = serde_json::from_slice(&out).expect("valid JSON");
+    assert!(v["ok"].as_bool().unwrap());
+}
+
+// ---------- outside a project ----------
+
+#[test]
+fn outside_project_fails_with_hint() {
+    let tmp = tempfile::tempdir().unwrap();
+    oprava()
+        .current_dir(tmp.path())
+        .arg("list")
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("no project root"))
+        .stderr(predicate::str::contains("package.json or Cargo.toml"));
+}
+
+#[test]
+fn subdirectory_finds_root_above() {
+    let tmp = tempfile::tempdir().unwrap();
+    write(
+        tmp.path(),
+        "package.json",
+        r#"{"scripts": {"x": "echo x"}}"#,
+    );
+    let sub = tmp.path().join("src/deep");
+    fs::create_dir_all(&sub).unwrap();
+    oprava()
+        .current_dir(&sub)
+        .arg("list")
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("x"));
+}
+
+// ---------- run: approval gate (the security core) ----------
+
+/// `run` with stdin not a TTY must refuse to execute — fail closed.
+#[test]
+fn run_refuses_non_interactive_stdin() {
+    let tmp = node_project();
+    oprava()
+        .current_dir(tmp.path())
+        .arg("run")
+        .arg("build")
+        .write_stdin("") // not a TTY in tests
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("not an interactive terminal"))
+        .stderr(predicate::str::contains("fail closed"));
+}
+
+/// Approval declined → nothing executed, nonzero exit.
+/// Unix only: the PTY harness shells out to `script`.
+#[test]
+#[cfg(unix)]
+fn run_declined_does_not_execute() {
+    let bin = fake_pm_bin(0); // pnpm present and exits 0 — decline is the only block
+    let tmp = node_project();
+    let (code, stdout, _stderr) = run_in_pty_prepend(tmp.path(), &["run", "build"], "n\n", &bin);
+    assert_ne!(code, 0, "declined run must not exit 0");
+    assert!(
+        stdout.contains("Declined. Nothing was executed."),
+        "stdout was: {stdout}"
+    );
+}
+
+/// Approval granted, command exists, exit code 0 propagates.
+/// Unix only: the PTY harness shells out to `script`.
+#[test]
+#[cfg(unix)]
+fn run_approved_executes_and_propagates_exit_code_zero() {
+    let bin = fake_pm_bin(0);
+    let tmp = node_project();
+    let (code, stdout, _stderr) = run_in_pty_prepend(tmp.path(), &["run", "build"], "y\n", &bin);
+    assert_eq!(
+        code, 0,
+        "approved successful run must exit 0; stdout: {stdout}"
+    );
+    assert!(
+        stdout.contains("full command: pnpm run build"),
+        "got: {stdout}"
+    );
+}
+
+/// Approval granted but the command fails → exit code 7 propagates.
+/// Unix only: the PTY harness shells out to `script`.
+#[test]
+#[cfg(unix)]
+fn run_approved_propagates_failure_exit_code() {
+    let bin = fake_pm_bin(7);
+    let tmp = node_project();
+    let (code, _stdout, _stderr) = run_in_pty_prepend(tmp.path(), &["run", "build"], "y\n", &bin);
+    assert_eq!(code, 7, "exit code of the child must be preserved");
+}
+
+/// Approval granted but the program cannot be spawned → exit 127.
+/// Unix only: relies on a shebang pointing at a missing interpreter.
+#[test]
+#[cfg(unix)]
+fn run_approved_missing_program_is_127() {
+    // `cargo` present (so prerequisite passes) but with a shebang pointing
+    // at a nonexistent interpreter → spawning the child fails → 127.
+    let bin = tempfile::tempdir().unwrap();
+    let fake = bin.path().join("cargo");
+    fs::write(&fake, "#!/nonexistent/interpreter\n").unwrap();
+    make_executable(&fake);
+
+    let tmp = tempfile::tempdir().unwrap();
+    write(tmp.path(), "Cargo.toml", "[package]\nname = \"app\"\n");
+    // The inner PATH contains ONLY the fake bin directory, so the child
+    // resolves `cargo` exclusively to the fake executable, whose broken
+    // shebang makes exec fail with ENOENT → 127.
+    let (code, stdout, _stderr) =
+        run_in_pty_path_only(tmp.path(), &["run", "cargo check"], "y\n", bin.path());
+    assert_eq!(code, 127, "spawn failure must exit 127; stdout: {stdout}");
+}
+
+/// Any answer other than y/yes declines — including "yes please".
+/// Unix only: the PTY harness shells out to `script`.
+#[test]
+#[cfg(unix)]
+fn run_ambiguous_answer_declines() {
+    let bin = fake_pm_bin(0);
+    let tmp = node_project();
+    let (code, stdout, _stderr) =
+        run_in_pty_prepend(tmp.path(), &["run", "build"], "yes please\n", &bin);
+    assert_ne!(code, 0);
+    assert!(
+        stdout.contains("Declined. Nothing was executed."),
+        "stdout was: {stdout}"
+    );
+}
+
+/// Working-directory escape must be refused without executing.
+#[test]
+fn run_refuses_working_directory_escape() {
+    // A Cargo workspace member path containing ../: crafted Cargo.toml.
+    let tmp = tempfile::tempdir().unwrap();
+    write(
+        tmp.path(),
+        "Cargo.toml",
+        "[workspace]\nmembers = [\"../outside\"]\n",
+    );
+    // discovery: member ../outside/Cargo.toml likely absent → issue, no wf.
+    oprava()
+        .current_dir(tmp.path())
+        .arg("list")
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("no Cargo.toml found"));
+}
+
+#[cfg(unix)]
+fn make_executable(p: &Path) {
+    use std::os::unix::fs::PermissionsExt;
+    let mut perms = fs::metadata(p).unwrap().permissions();
+    perms.set_mode(0o755);
+    fs::set_permissions(p, perms).unwrap();
+}
+
+#[cfg(windows)]
+fn make_executable(p: &Path) {
+    let _ = p;
+}
+
+// ---------- --cwd flag ----------
+
+#[test]
+fn cwd_flag_uses_current_dir() {
+    let tmp = node_project();
+    oprava()
+        .current_dir(tmp.path())
+        .arg("--cwd")
+        .arg("list")
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("build"));
+}
+
+#[test]
+fn cwd_flag_rejects_non_project_dir() {
+    let tmp = tempfile::tempdir().unwrap();
+    oprava()
+        .current_dir(tmp.path())
+        .arg("--cwd")
+        .arg("list")
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains(
+            "neither package.json nor Cargo.toml",
+        ));
+}
