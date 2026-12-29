@@ -11,6 +11,7 @@ mod rust;
 pub use node::detect_package_manager;
 pub use rust::{discover_rust, parse_cargo_toml};
 
+use crate::rust::has_glob_meta;
 use oprava_core::{DiscoveryReport, ParseIssue};
 use std::path::{Path, PathBuf};
 
@@ -37,7 +38,11 @@ pub fn is_project_root(dir: &Path) -> bool {
 }
 
 /// Walk up from `start` to the nearest directory that looks like a project
-/// root. Returns `None` if there is no root above `start`.
+/// root, then climb further to the WORKSPACE root: a project directory
+/// that is a declared workspace member of its parent belongs to the
+/// parent's project (so running from `packages/web` resolves the
+/// workspace root, with root-relative workflow names). Returns `None` if
+/// there is no root above `start`.
 pub fn find_project_root(start: &Path) -> Option<PathBuf> {
     let joined = if start.is_absolute() {
         start.to_path_buf()
@@ -49,12 +54,141 @@ pub fn find_project_root(start: &Path) -> Option<PathBuf> {
     let mut dir: PathBuf = joined.components().collect();
     loop {
         if is_project_root(&dir) {
-            return Some(dir);
+            break;
         }
         if !dir.pop() {
             return None;
         }
     }
+    let mut root = dir;
+    while let Some(parent) = workspace_root_above(&root) {
+        root = parent;
+    }
+    Some(root)
+}
+
+/// If `dir` is a declared workspace member of an ANCESTOR, return that
+/// ancestor (the workspace root). Node workspaces declared in the
+/// ancestor's package.json, pnpm-workspace.yaml packages, and Cargo
+/// workspace members are all honored. Reading the ancestor's declarations
+/// is inert.
+fn workspace_root_above(dir: &Path) -> Option<PathBuf> {
+    // Any ANCESTOR that declares `dir` as a workspace member governs it —
+    // the immediate parent is only the declaring root for single-segment
+    // patterns ("packages/*"); deeper members ("packages/a/b" under
+    // "packages/**") need the ancestor walk.
+    let mut ancestor = dir.parent()?.to_path_buf();
+    loop {
+        let rel = dir
+            .strip_prefix(&ancestor)
+            .ok()?
+            .to_string_lossy()
+            .replace('\\', "/");
+        // Node workspaces declared in the ancestor's package.json.
+        if let Some(patterns) = node_workspace_patterns(&ancestor) {
+            if patterns.iter().any(|p| pattern_matches_rel(p, &rel)) {
+                return Some(ancestor.to_path_buf());
+            }
+        }
+        // pnpm-workspace.yaml at the ancestor declaring the member.
+        let pnpm_ws = ancestor.join("pnpm-workspace.yaml");
+        if pnpm_ws.is_file() {
+            if let Ok(raw) = std::fs::read_to_string(&pnpm_ws) {
+                if pnpm_workspace_packages(&raw)
+                    .iter()
+                    .any(|p| pattern_matches_rel(p, &rel))
+                {
+                    return Some(ancestor.to_path_buf());
+                }
+            }
+        }
+        // Cargo workspace member listed in the ancestor's [workspace].members.
+        if let Ok(raw) = std::fs::read_to_string(ancestor.join("Cargo.toml")) {
+            if let Ok(info) = parse_cargo_toml(&raw) {
+                let is_member = info.workspace_members.iter().any(|m| {
+                    m == &rel
+                        || (has_glob_meta(m)
+                            && glob::Pattern::new(m)
+                                .map(|p| p.matches(&rel))
+                                .unwrap_or(false))
+                });
+                if is_member {
+                    return Some(ancestor.to_path_buf());
+                }
+            }
+        }
+        if !ancestor.pop() {
+            return None;
+        }
+    }
+}
+
+/// The `workspaces` patterns of a package.json (list or `{ packages: [...] }`),
+/// when the file exists and declares any.
+fn node_workspace_patterns(dir: &Path) -> Option<Vec<String>> {
+    let raw = std::fs::read_to_string(dir.join("package.json")).ok()?;
+    let v: serde_json::Value = serde_json::from_str(&raw).ok()?;
+    let ws = v.get("workspaces")?;
+    Some(match ws {
+        serde_json::Value::Array(items) => items
+            .iter()
+            .filter_map(|i| i.as_str().map(str::to_string))
+            .collect(),
+        serde_json::Value::Object(map) => map
+            .get("packages")?
+            .as_array()?
+            .iter()
+            .filter_map(|i| i.as_str().map(str::to_string))
+            .collect(),
+        _ => Vec::new(),
+    })
+}
+
+/// Parse the `packages:` list from a pnpm-workspace.yaml. A minimal, honest
+/// subset: `packages:` followed by `- pattern` lines (quoted or not), ended
+/// by the next non-list, non-comment line.
+fn pnpm_workspace_packages(raw: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut in_packages = false;
+    for line in raw.lines() {
+        let trimmed = line.trim();
+        if !in_packages && trimmed.starts_with("packages:") {
+            in_packages = true;
+            continue;
+        }
+        if in_packages {
+            if let Some(item) = trimmed.strip_prefix("- ") {
+                let item = item.trim().trim_matches(|c| c == '\'' || c == '"');
+                if !item.is_empty() {
+                    out.push(item.to_string());
+                }
+            } else if trimmed.is_empty() || trimmed.starts_with('#') {
+                continue; // blank or comment inside the list
+            } else {
+                in_packages = false; // a different key ends the packages list
+            }
+        }
+    }
+    out
+}
+
+/// True when the relative member path matches a workspace `packages`
+/// pattern: an exact path, `prefix/*` (one segment under the prefix) or
+/// `prefix/**` (anything under the prefix).
+fn pattern_matches_rel(pattern: &str, rel: &str) -> bool {
+    if pattern == rel {
+        return true;
+    }
+    if let Some(prefix) = pattern.strip_suffix("/*") {
+        if let Some(rest) = rel.strip_prefix(&format!("{prefix}/")) {
+            return !rest.contains('/');
+        }
+        return false;
+    }
+    if let Some(prefix) = pattern.strip_suffix("/**") {
+        return rel.starts_with(&format!("{prefix}/"));
+    }
+    false
 }
 
 /// Detect duplicate workflow names and demote later duplicates into
@@ -116,6 +250,62 @@ mod tests {
         let report = discover(tmp.path());
         assert!(report.workflows.is_empty());
         assert_eq!(report.issues.len(), 2, "both files should be reported");
+    }
+
+    #[test]
+    fn pattern_matches_rel_single_and_deep() {
+        assert!(pattern_matches_rel("packages/*", "packages/web"));
+        assert!(!pattern_matches_rel("packages/*", "packages/web/nested"));
+        assert!(pattern_matches_rel("packages/**", "packages/web/nested"));
+        assert!(pattern_matches_rel("packages/web", "packages/web"));
+        assert!(!pattern_matches_rel("apps/*", "packages/web"));
+    }
+
+    #[test]
+    fn pnpm_workspace_packages_parses_quoted_list() {
+        let raw = "packages:\n  - 'packages/*'\n  - \"tools/**\"\nignored: 1\n";
+        assert_eq!(
+            pnpm_workspace_packages(raw),
+            vec!["packages/*".to_string(), "tools/**".to_string()]
+        );
+        assert_eq!(
+            pnpm_workspace_packages("no packages here"),
+            Vec::<String>::new()
+        );
+    }
+
+    #[test]
+    fn finds_workspace_root_above_member() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().to_path_buf();
+        std::fs::write(
+            root.join("package.json"),
+            r#"{"workspaces": ["packages/*"], "scripts": {"x": "x"}}"#,
+        )
+        .unwrap();
+        let member = root.join("packages/web");
+        std::fs::create_dir_all(&member).unwrap();
+        std::fs::write(member.join("package.json"), r#"{"scripts": {"b": "y"}}"#).unwrap();
+        // From inside the member, the WORKSPACE root is found, not the member.
+        assert_eq!(find_project_root(&member), Some(root.clone()));
+        // A pnpm-workspace.yaml root is found too.
+        let pnpm_root = tmp.path().join("pnpm-ws");
+        std::fs::create_dir_all(pnpm_root.join("apps/cli")).unwrap();
+        std::fs::write(pnpm_root.join("package.json"), "{}").unwrap();
+        std::fs::write(
+            pnpm_root.join("pnpm-workspace.yaml"),
+            "packages:\n  - 'apps/*'\n",
+        )
+        .unwrap();
+        std::fs::write(
+            pnpm_root.join("apps/cli/package.json"),
+            r#"{"scripts": {"a": "x"}}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            find_project_root(&pnpm_root.join("apps/cli")),
+            Some(pnpm_root.clone())
+        );
     }
 
     #[test]

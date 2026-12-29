@@ -112,7 +112,7 @@ fn expand_workspace_members(root: &Path, info: &CargoInfo) -> Vec<String> {
     out
 }
 
-fn has_glob_meta(s: &str) -> bool {
+pub(crate) fn has_glob_meta(s: &str) -> bool {
     s.contains('*') || s.contains('?') || s.contains('[')
 }
 
