@@ -72,6 +72,22 @@ impl Invocation {
     pub fn is_argv(&self) -> bool {
         matches!(self, Invocation::Argv { .. })
     }
+
+    /// The concrete argv this invocation will execute, with user-forwarded
+    /// extra arguments appended after a `--` separator (for `ManagerRun`,
+    /// the package-manager convention for passing args to the script) or
+    /// directly (for `Argv`, e.g. `cargo build --release`). The forwarded
+    /// arguments are shown on the approval screen before anything executes.
+    pub fn argv_with_forwarded(&self, forwarded: &[String]) -> (String, Vec<String>) {
+        let (program, mut args) = self.argv();
+        if !forwarded.is_empty() {
+            if matches!(self, Invocation::ManagerRun { .. }) {
+                args.push("--".into());
+            }
+            args.extend(forwarded.iter().cloned());
+        }
+        (program, args)
+    }
 }
 
 /// Which ecosystem a workflow comes from.
@@ -398,6 +414,66 @@ mod tests {
         };
         assert_eq!(plain.preview(), "npm run build");
         assert_eq!(plain.argv().1, vec!["run".to_string(), "build".to_string()]);
+    }
+
+    #[test]
+    fn argv_with_forwarded_appends_guard_for_manager_run() {
+        let mr = Invocation::ManagerRun {
+            manager: "npm".into(),
+            script: "build".into(),
+        };
+        let forwarded = vec!["--mode".to_string(), "prod".to_string()];
+        assert_eq!(
+            mr.argv_with_forwarded(&forwarded),
+            (
+                "npm".to_string(),
+                vec![
+                    "run".to_string(),
+                    "build".to_string(),
+                    "--".to_string(),
+                    "--mode".to_string(),
+                    "prod".to_string()
+                ]
+            )
+        );
+        // No extras → identical to argv.
+        assert_eq!(
+            mr.argv_with_forwarded(&[]),
+            (
+                "npm".to_string(),
+                vec!["run".to_string(), "build".to_string()]
+            )
+        );
+    }
+
+    #[test]
+    fn argv_with_forwarded_keeps_dash_leading_name_guard() {
+        let mr = Invocation::ManagerRun {
+            manager: "npm".into(),
+            script: "-v".into(),
+        };
+        assert_eq!(
+            mr.argv_with_forwarded(&["x".to_string()]).1,
+            vec![
+                "run".to_string(),
+                "--".to_string(),
+                "-v".to_string(),
+                "--".to_string(),
+                "x".to_string()
+            ]
+        );
+    }
+
+    #[test]
+    fn argv_with_forwarded_appends_directly_for_argv() {
+        let a = Invocation::Argv {
+            program: "cargo".into(),
+            args: vec!["build".into()],
+        };
+        assert_eq!(
+            a.argv_with_forwarded(&["--release".to_string()]).1,
+            vec!["build".to_string(), "--release".to_string()]
+        );
     }
 
     #[test]
