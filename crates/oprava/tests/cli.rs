@@ -216,6 +216,94 @@ fn explain_unknown_suggests_similar() {
         .stderr(predicate::str::contains("did you mean"));
 }
 
+/// Item 6: explain must show the script body (escaped) and the npm-family
+/// pre/post hooks the package manager may run automatically — informed
+/// consent for hidden executions Oprava itself never performs.
+#[test]
+fn explain_shows_script_body_and_hooks() {
+    let tmp = tempfile::tempdir().unwrap();
+    write(
+        tmp.path(),
+        "package.json",
+        r#"{"scripts": {"build": "vite build", "prebuild": "echo pre", "postbuild": "echo post"}}"#,
+    );
+    oprava()
+        .current_dir(tmp.path())
+        .arg("explain")
+        .arg("build")
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("script body"))
+        .stdout(predicate::str::contains("vite build"))
+        .stdout(predicate::str::contains("prebuild"))
+        .stdout(predicate::str::contains("echo pre"))
+        .stdout(predicate::str::contains("postbuild"))
+        .stdout(predicate::str::contains("echo post"));
+}
+
+/// The script BODY is repo-controlled text like the name: control
+/// characters in it must never reach the terminal raw.
+#[test]
+fn script_body_control_chars_neutralized_in_explain() {
+    let tmp = tempfile::tempdir().unwrap();
+    write(
+        tmp.path(),
+        "package.json",
+        r#"{"scripts": {"x": "echo \u001b[2Jwipe\u001b[0m"}}"#,
+    );
+    let out = oprava()
+        .current_dir(tmp.path())
+        .arg("explain")
+        .arg("x")
+        .assert()
+        .success()
+        .get_output()
+        .stdout
+        .clone();
+    let text = String::from_utf8_lossy(&out).to_string();
+    assert!(
+        !text.contains('\u{1b}'),
+        "raw ESC must not appear when showing the script body; got: {text:?}"
+    );
+    assert!(
+        text.contains("\\u{1b}"),
+        "the escaped form should be shown instead; got: {text:?}"
+    );
+}
+
+/// Item 6: the approval screen must show the script body and pre/post
+/// hooks BEFORE asking for approval.
+/// Unix only: the PTY harness shells out to `script`.
+#[test]
+#[cfg(unix)]
+fn approval_screen_shows_script_body_and_pre_post_hooks() {
+    let bin = fake_pm_bin(0);
+    let tmp = tempfile::tempdir().unwrap();
+    write(
+        tmp.path(),
+        "package.json",
+        r#"{"scripts": {"build": "vite build", "prebuild": "echo pre", "postbuild": "echo post"}, "packageManager": "pnpm@9"}"#,
+    );
+    let (code, stdout, _stderr) = run_in_pty_prepend(tmp.path(), &"run" "build"], "n\n", &bin);
+    assert_ne!(code, 0, "declined run must not exit 0");
+    assert!(
+        stdout.contains("Declined. Nothing was executed."),
+        "stdout was: {stdout}"
+    );
+    assert!(
+        stdout.contains("vite build"),
+        "the script body must be shown before approval; got: {stdout}"
+    );
+    assert!(
+        stdout.contains("prebuild") && stdout.contains("echo pre"),
+        "the pre hook must be shown before approval; got: {stdout}"
+    );
+    assert!(
+        stdout.contains("postbuild") && stdout.contains("echo post"),
+        "the post hook must be shown before approval; got: {stdout}"
+    );
+}
+
 #[test]
 fn json_output_is_valid_json() {
     let tmp = node_project();
@@ -652,7 +740,7 @@ fn run_in_pty_chunked(
     });
     let deadline = std::time::Instant::now() + std::time::Duration::from_millis(deadline_ms);
     loop {
-        if child.try_wait().expect("try_wait").is_some() {
+        if child.try_wait().expect("try wait").is_some() {
             break;
         }
         if std::time::Instant::now() >= deadline {

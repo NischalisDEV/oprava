@@ -153,8 +153,25 @@ pub fn show_explain(report: &DiscoveryReport, wf: &Workflow, json: bool) -> i32 
     println!("    program: {}", safe_inline(&program));
     println!("    args:    [{}]", safe_inline(&argv_args.join(", ")));
     if matches!(wf.invocation, Invocation::ManagerRun { .. }) {
-        println!("    the package manager resolves the script body itself;");
-        println!("    Oprava never reads, rewrites or interpolates it.");
+        println!("    the package manager resolves and executes the script body;");
+        println!("    Oprava displays it (escaped) but never rewrites or interpolates it.");
+    }
+    if let Some(body) = &wf.script_body {
+        println!("  script body (resolved and executed by the package manager):");
+        println!("    {}", safe_inline(body));
+    }
+    if !wf.hooks.is_empty() {
+        println!("  pre/post hooks the package manager may run automatically:");
+        for h in &wf.hooks {
+            println!(
+                "    {} {}: {}",
+                h.position,
+                safe_inline(&h.name),
+                safe_inline(&h.body)
+            );
+        }
+        println!("    (npm and yarn classic run them always; pnpm only with");
+        println!("     enable-pre-post-scripts; check your manager's docs)");
     }
     println!("  working directory: {}", wf.working_dir_label());
     println!("  required tools:    {}", wf.required_tools.join(", "));
@@ -363,7 +380,29 @@ pub fn run_interactive(report: &DiscoveryReport, wf: &Workflow) -> i32 {
     println!("  in directory: {}", planned.working_dir.display());
     println!();
     println!("  full command: {}", safe_inline(&planned.preview()));
+    // Informed consent: the script body and the npm-family pre/post hooks
+    // the package manager may run automatically are shown (escaped)
+    // BEFORE approval is requested.
+    if let Some(body) = &wf.script_body {
+        println!();
+        println!("  script body (resolved and executed by the package manager):");
+        println!("    {}", safe_inline(body));
+    }
+    if !wf.hooks.is_empty() {
+        println!("  pre/post hooks the package manager may run automatically:");
+        for h in &wf.hooks {
+            println!(
+                "    {} {}: {}",
+                h.position,
+                safe_inline(&h.name),
+                safe_inline(&h.body)
+            );
+        }
+        println!("    (npm and yarn classic run them always; pnpm only with");
+        println!("     enable-pre-post-scripts; check your manager's docs)");
+    }
     println!();
+
     println!("  WARNING: approval is informed consent, not sandboxing.");
     println!("  If you approve, this command runs with your own user permissions");
     println!("  and can read and write everything you can.");
