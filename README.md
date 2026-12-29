@@ -216,8 +216,9 @@ for details and limitations.
   module docs); exotic syntax is skipped rather than misparsed.
 - **One nesting level:** nested Node packages are scanned one directory
   deep, not recursively.
-- **Windows** code paths are written and exercised in CI, but not
-  manually tested on a Windows host.
+- **Windows** code paths are written and cross-checked for the Windows
+  target, but not exercised by CI yet and not manually tested on a Windows
+  host.
 - **`--cwd` placement:** as a global clap flag it must appear *before*
   the subcommand (`oprava --cwd list`, not `oprava list --cwd`). Without
   it, Oprava walks up from the current directory to the nearest project
