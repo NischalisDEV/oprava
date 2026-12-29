@@ -327,6 +327,35 @@ pub fn show_check(report: &DiscoveryReport, targets: &[&Workflow], json: bool) -
 
 // ---------- run ----------
 
+/// Interactive picker used when `run` is invoked without a workflow name.
+/// The caller has already verified stdin is an interactive terminal and
+/// that the report has workflows. Every repo-derived line (names,
+/// provenance) is escaped. Reads ONE line: a number selects that workflow;
+/// `q`, EOF or anything unparsable aborts — nothing is executed.
+pub fn pick_workflow(report: &DiscoveryReport) -> Option<&Workflow> {
+    println!("Select a workflow to run:");
+    for (idx, w) in report.workflows.iter().enumerate() {
+        println!(
+            "  {:>3}) {:<28} {}",
+            idx + 1,
+            safe_inline(&w.name),
+            safe_inline(&w.provenance())
+        );
+    }
+    print!("Type a number (q to abort): ");
+    let _ = std::io::Write::flush(&mut std::io::stdout());
+    let mut line = String::new();
+    if std::io::stdin().read_line(&mut line).unwrap_or(0) == 0 {
+        return None; // EOF — abort
+    }
+    let trimmed = line.trim();
+    if trimmed.eq_ignore_ascii_case("q") {
+        return None;
+    }
+    let idx: usize = trimmed.parse().ok()?;
+    report.workflows.get(idx.checked_sub(1)?)
+}
+
 /// The full run flow: prerequisite check → show exact plan (including any
 /// forwarded extra arguments) → explicit approval → argv execution →
 /// propagate exit code. Never executes without approval; fails closed
