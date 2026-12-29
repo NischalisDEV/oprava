@@ -46,14 +46,15 @@ oprava/
 - Explain: source file + line, argv invocation, working dir, required
   tools, package manager, env names, discovery provenance, script body
   and pre/post hooks (escaped, display-only).
-- Execution: exact plan shown first; typed y/yes approval every time;
-  fail-closed on non-interactive stdin; no shell anywhere (argv or
-  manager-run with explicit args); stdout/stderr/exit codes preserved
-  (incl. 127 spawn-fail, 128+n signals); SIGINT/SIGTERM forwarded;
-  not-sandboxing warning always shown.
-- CLI: --help, discover, list, explain, check, doctor, run, --json
-  (read-only commands), --cwd; useful errors + "did you mean" suggestions;
-  correct outside-project behavior (exit 2 + hint).
+- Execution: exact plan shown first (including forwarded `--` extras);
+  typed y/yes approval every time; fail-closed on non-interactive stdin;
+  no shell anywhere (argv or manager-run with explicit args);
+  stdout/stderr/exit codes preserved (incl. 127 spawn-fail, 128+n signals);
+  SIGINT/SIGTERM forwarded; not-sandboxing warning always shown.
+- CLI: --help, discover, list, explain, check, doctor, run (with `--`
+  extras forwarded and shown), --json (read-only commands), --cwd;
+  useful errors + "did you mean" suggestions; correct outside-project
+  behavior (exit 2 + hint).
 
 ## Verification actually run (pre-publish state)
 
@@ -158,7 +159,17 @@ Phase 1 (5 bugs) is fully pushed and locally verified (fmt clean; clippy
   presence only — values are never read beyond the presence check, printed,
   or serialized (covered by tests on both renderers). Locally verified:
   fmt clean; clippy -D warnings clean; 102 tests passed, 0 failed.
-  NEXT: item 9 — forward args after `--` and show them before approval.
+- Item 9 (forward args after `--`, shown before approval): DONE. Commits
+  5b267f5 (core argv_with_forwarded: extras after a `--` guard for
+  ManagerRun, direct append for Argv), 74d2817 (PlannedCommand takes the
+  forwarded args; Run gains trailing_var_arg extras), 1c2a5c2 (dispatch +
+  approval plan lists the forwarded arguments explicitly),
+  fd8e980+96fac4e+34359f4 (byte-exact exec lib.rs after the transcription
+  doubled three backslash lines) and 1022391 (CLI tests: manager guard,
+  argv direct append, fail-closed with extras). Locally verified: fmt
+  clean; clippy -D warnings clean; 109 tests passed, 0 failed.
+  NEXT: item 10 — fuzzy suggestions + a selector for run with no name;
+  never auto-run a fuzzy match; fail closed without a terminal.
 
 ## Next steps (post-v0.1, not promised)
 
