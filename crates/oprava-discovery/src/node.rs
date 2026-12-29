@@ -11,6 +11,7 @@
 //! subdirectory). Scripts run in their own package's directory.
 
 use crate::node::internal::{PackageJson, RawPackageJson};
+use crate::pnpm_workspace_packages;
 use oprava_core::{
     extract_env_names, DiscoveryReport, Ecosystem, HookScript, Invocation, ParseIssue, Workflow,
 };
@@ -94,12 +95,16 @@ fn workspace_dirs(root: &Path, patterns: &[String]) -> Vec<PathBuf> {
 
 /// Parse one package.json and register its scripts as workflows.
 /// `pkg_dir` is absolute; `rel_dir` is its project-relative display path
-/// ("" for root) used for names and sources.
+/// ("" for root) used for names and sources. `inherited_pm` carries the
+/// workspace root's package manager for declared workspace members (the
+/// root lockfile governs the whole workspace); `None` detects from this
+/// package's own directory as before.
 fn register_package(
     raw: &str,
     pkg_dir: &Path,
     rel_dir: &str,
     report: &mut DiscoveryReport,
+    inherited_pm: Option<&str>,
 ) -> Option<String> {
     let parsed: RawPackageJson = match serde_json::from_str(raw) {
         Ok(p) => p,
@@ -112,9 +117,14 @@ fn register_package(
         }
     };
 
-    let lockfiles = lockfiles_in(pkg_dir);
-    let lockfile_refs: Vec<&str> = lockfiles.iter().map(|s| s.as_str()).collect();
-    let pm = detect_package_manager(&parsed.clone_pkg(), &lockfile_refs);
+    let pm = match inherited_pm {
+        Some(pm) => pm.to_string(),
+        None => {
+            let lockfiles = lockfiles_in(pkg_dir);
+            let lockfile_refs: Vec<&str> = lockfiles.iter().map(|s| s.as_str()).collect();
+            detect_package_manager(&parsed.clone_pkg(), &lockfile_refs)
+        }
+    };
 
     let display_prefix = if rel_dir.is_empty() {
         String::new()
@@ -224,18 +234,25 @@ pub fn discover_node(report: &mut DiscoveryReport) {
             return;
         }
     };
-    let root_pm = register_package(&raw, &root, "", report);
+    let root_pm = register_package(&raw, &root, "", report, None);
     if let Some(pm) = &root_pm {
         report.node_package_manager = Some(pm.clone());
     }
 
-    // Workspace members declared by the root package.
+    // Workspace members declared by the root package, plus members
+    // declared by a pnpm-workspace.yaml at the root.
     let parsed: RawPackageJson = serde_json::from_str(&raw).unwrap_or_default();
-    let patterns = parsed
+    let mut patterns = parsed
         .workspaces
         .as_ref()
         .map(|w| w.patterns())
         .unwrap_or_default();
+    let pnpm_ws_path = root.join("pnpm-workspace.yaml");
+    if pnpm_ws_path.is_file() {
+        if let Ok(pnpm_raw) = std::fs::read_to_string(&pnpm_ws_path) {
+            patterns.extend(pnpm_workspace_packages(&pnpm_raw));
+        }
+    }
     let member_dirs = workspace_dirs(&root, &patterns);
     for dir in member_dirs {
         let rel = match dir.strip_prefix(&root) {
@@ -261,7 +278,7 @@ pub fn discover_node(report: &mut DiscoveryReport) {
                 continue;
             }
         };
-        register_package(&member_raw, &dir, &rel, report);
+        register_package(&member_raw, &dir, &rel, report, root_pm.as_deref());
     }
 
     // One level of nested standalone packages (not declared as workspaces):
@@ -294,7 +311,7 @@ pub fn discover_node(report: &mut DiscoveryReport) {
                     continue;
                 }
             };
-            register_package(&nested_raw, &dir, &rel, report);
+            register_package(&nested_raw, &dir, &rel, report, None);
         }
     }
 }
@@ -616,5 +633,27 @@ mod tests {
             w.hooks.is_empty(),
             "an empty pre-hook body must not be reported as a hook"
         );
+    }
+
+    #[test]
+    fn workspace_members_inherit_root_pm() {
+        // The root lockfile governs the whole workspace: members must run
+        // with the root's package manager, not a member-local detection.
+        let tmp = temp_root();
+        write(
+            tmp.path(),
+            "package.json",
+            r#"{"workspaces": ["packages/*"], "scripts": {"root-task": "x"}}"#,
+        );
+        write(tmp.path(), "pnpm-lock.yaml", "");
+        write(
+            tmp.path(),
+            "packages/web/package.json",
+            r#"{"scripts": {"build": "vite build"}}"#,
+        );
+        let rep = discover_at(tmp.path());
+        let w = rep.find("packages/web/build").unwrap();
+        assert_eq!(w.package_manager.as_deref(), Some("pnpm"));
+        assert_eq!(w.required_tools, vec!["pnpm".to_string()]);
     }
 }
