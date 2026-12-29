@@ -164,9 +164,11 @@ pub struct PlannedCommand {
 }
 
 impl PlannedCommand {
-    /// Build from a workflow + project root. Checks the working directory
-    /// is inside the root (defense in depth against crafted paths).
-    pub fn from_workflow(root: &Path, wf: &Workflow) -> Result<Self, String> {
+    /// Build from a workflow + project root, with user-forwarded extra
+    /// arguments appended (for `ManagerRun` after a `--` guard; for `Argv`
+    /// directly). Checks the working directory is inside the root
+    /// (defense in depth against crafted paths).
+    pub fn from_workflow(root: &Path, wf: &Workflow, forwarded: &[String]) -> Result<Self, String> {
         let working_dir = if wf.working_dir.as_os_str().is_empty() {
             root.to_path_buf()
         } else {
@@ -197,7 +199,7 @@ impl PlannedCommand {
                 working_dir.display()
             ));
         }
-        let (program, args) = wf.invocation.argv();
+        let (program, args) = wf.invocation.argv_with_forwarded(forwarded);
         Ok(PlannedCommand {
             program,
             args,
@@ -238,7 +240,7 @@ pub fn execute(pc: &PlannedCommand) -> RunOutcome {
         PathBuf::from(&pc.program)
     };
     // Argument-based execution: no shell, no string interpolation. The
-    // resolved path (e.g. C:\...\npm.cmd on Windows) is spawned directly
+    // resolved path (e.g. C:\\...\\npm.cmd on Windows) is spawned directly
     // as a program with an argument vector; the Rust runtime applies the
     // OS-required escaping for script shims and errors out (→ SpawnFailed,
     // fail closed) if an argument cannot be represented safely.
@@ -404,16 +406,32 @@ mod tests {
     #[test]
     fn planned_command_builds_argv_no_shell() {
         let wf = workflow_with("echo", &["a", "b c"], "");
-        let pc = PlannedCommand::from_workflow(Path::new("/tmp"), &wf).unwrap();
+        let pc = PlannedCommand::from_workflow(Path::new("/tmp"), &wf, &[]).unwrap();
         assert_eq!(pc.program, "echo");
         assert_eq!(pc.args, vec!["a".to_string(), "b c".to_string()]);
         assert_eq!(pc.preview(), "echo a b c");
     }
 
     #[test]
+    fn planned_command_includes_forwarded_args() {
+        let wf = workflow_with("echo", &["a"], "");
+        let pc = PlannedCommand::from_workflow(
+            Path::new("/tmp"),
+            &wf,
+            &["b".to_string(), "--flag".to_string()],
+        )
+        .unwrap();
+        assert_eq!(
+            pc.args,
+            vec!["a".to_string(), "b".to_string(), "--flag".to_string()]
+        );
+        assert_eq!(pc.preview(), "echo a b --flag");
+    }
+
+    #[test]
     fn working_dir_escapes_root_refused() {
         let wf = workflow_with("echo", &[], "../outside");
-        let err = PlannedCommand::from_workflow(Path::new("/tmp"), &wf);
+        let err = PlannedCommand::from_workflow(Path::new("/tmp"), &wf, &[]);
         assert!(err.is_err());
         assert!(err.unwrap_err().contains("escapes the project root"));
     }
@@ -421,7 +439,7 @@ mod tests {
     #[test]
     fn missing_working_dir_refused() {
         let wf = workflow_with("echo", &[], "no/such/dir");
-        let err = PlannedCommand::from_workflow(Path::new("/tmp"), &wf);
+        let err = PlannedCommand::from_workflow(Path::new("/tmp"), &wf, &[]);
         assert!(err.unwrap_err().contains("does not exist"));
     }
 
