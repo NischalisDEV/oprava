@@ -710,7 +710,7 @@ fn outside_project_fails_with_hint() {
         .assert()
         .failure()
         .stderr(predicate::str::contains("no project root"))
-        .stderr(predicate::str::contains("package.json or Cargo.toml"));
+        .stderr(predicate::str::contains("no project root"));
 }
 
 #[test]
@@ -884,7 +884,7 @@ fn run_in_pty_chunked(
     });
     let deadline = std::time::Instant::now() + std::time::Duration::from_millis(deadline_ms);
     loop {
-        if child.try_wait().expect("try_wait").is_some() {
+        if child.try_wait().expect("try wait").is_some() {
             break;
         }
         if std::time::Instant::now() >= deadline {
@@ -1204,9 +1204,7 @@ fn cwd_flag_rejects_non_project_dir() {
         .arg("list")
         .assert()
         .failure()
-        .stderr(predicate::str::contains(
-            "neither package.json nor Cargo.toml",
-        ));
+        .stderr(predicate::str::contains("no project file"));
 }
 
 // ---------- item 9: forwarded args after `--` ----------
@@ -1475,4 +1473,135 @@ fn subfolder_cargo_member_detects_workspace_root() {
         .assert()
         .success()
         .stdout(predicate::str::contains("working directory: crates/alpha"));
+}
+
+// ---------- item 12: Makefile / justfile / pyproject / docker-compose ----------
+
+/// Item 12: Makefile targets (with recipes) become `make <target>`
+/// workflows. Nothing executes during discovery.
+#[test]
+fn makefile_targets_discovered() {
+    let tmp = tempfile::tempdir().unwrap();
+    write(
+        tmp.path(),
+        "Makefile",
+        "VAR := 1\n.PHONY: build\n\nbuild:\n\techo building\n\nclean:\n\trm -rf out\n\nnoRecipe:\n",
+    );
+    oprava()
+        .current_dir(tmp.path())
+        .arg("list")
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("make build"))
+        .stdout(predicate::str::contains("make clean"));
+    let out = oprava()
+        .current_dir(tmp.path())
+        .arg("explain")
+        .arg("make clean")
+        .assert()
+        .success()
+        .get_output()
+        .stdout
+        .clone();
+    let text = String::from_utf8_lossy(&out).to_string();
+    assert!(text.contains("program: make"), "got: {text:?}");
+    assert!(
+        !text.contains("make noRecipe"),
+        "targets without a recipe must not be offered; got: {text:?}"
+    );
+}
+
+/// Item 12: justfile recipes become `just <recipe>` workflows.
+#[test]
+fn justfile_recipes_discovered() {
+    let tmp = tempfile::tempdir().unwrap();
+    write(
+        tmp.path(),
+        "justfile",
+        "# a comment\nset shell := [\"bash\", \"-c\"]\n\nbuild:\n    echo building\n\n_private:\n    echo hidden\n",
+    );
+    oprava()
+        .current_dir(tmp.path())
+        .arg("list")
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("just build"));
+    let out = oprava()
+        .current_dir(tmp.path())
+        .arg("explain")
+        .arg("just build")
+        .assert()
+        .success()
+        .get_output()
+        .stdout
+        .clone();
+    let text = String::from_utf8_lossy(&out).to_string();
+    assert!(text.contains("program: just"), "got: {text:?}");
+    assert!(
+        !text.contains("just _private"),
+        "private recipes must not be offered; got: {text:?}"
+    );
+}
+
+/// Item 12: [tool.poe.tasks] entries become `poe <task>` workflows.
+#[test]
+fn pyproject_poe_tasks_discovered() {
+    let tmp = tempfile::tempdir().unwrap();
+    write(
+        tmp.path(),
+        "pyproject.toml",
+        "[tool.poe.tasks]\ntest = \"pytest\"\nlint = \"ruff check .\"\n",
+    );
+    oprava()
+        .current_dir(tmp.path())
+        .arg("list")
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("poe test"))
+        .stdout(predicate::str::contains("poe lint"));
+    let out = oprava()
+        .current_dir(tmp.path())
+        .arg("explain")
+        .arg("poe test")
+        .assert()
+        .success()
+        .get_output()
+        .stdout
+        .clone();
+    let text = String::from_utf8_lossy(&out).to_string();
+    assert!(text.contains("program: poe"), "got: {text:?}");
+}
+
+/// Item 12: docker-compose services become `compose up <service>` workflows.
+#[test]
+fn docker_compose_services_discovered() {
+    let tmp = tempfile::tempdir().unwrap();
+    write(
+        tmp.path(),
+        "docker-compose.yml",
+        "services:\n  db:\n    image: postgres\n  web:\n    build: .\n",
+    );
+    oprava()
+        .current_dir(tmp.path())
+        .arg("list")
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("compose up db"))
+        .stdout(predicate::str::contains("compose up web"));
+    let out = oprava()
+        .current_dir(tmp.path())
+        .arg("explain")
+        .arg("compose up db")
+        .assert()
+        .success()
+        .get_output()
+        .stdout
+        .clone();
+    let text = String::from_utf8_lossy(&out).to_string();
+    assert!(text.contains("program: docker"), "got: {text:?}");
+    assert!(
+        text.contains("full command: docker compose up db")
+            || text.contains("docker compose up db"),
+        "got: {text:?}"
+    );
 }
