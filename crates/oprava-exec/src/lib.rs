@@ -240,7 +240,7 @@ pub fn execute(pc: &PlannedCommand) -> RunOutcome {
         PathBuf::from(&pc.program)
     };
     // Argument-based execution: no shell, no string interpolation. The
-    // resolved path (e.g. C:\\...\\npm.cmd on Windows) is spawned directly
+    // resolved path (e.g. C:\...\npm.cmd on Windows) is spawned directly
     // as a program with an argument vector; the Rust runtime applies the
     // OS-required escaping for script shims and errors out (→ SpawnFailed,
     // fail closed) if an argument cannot be represented safely.
