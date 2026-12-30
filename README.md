@@ -1,9 +1,16 @@
+<p align="center">
+  <img src="assets/branding/oprava-logo.png" alt="Oprava logo" width="320">
+</p>
+
 # Oprava
 
-**Local-first developer workflow discovery and safe execution.**
+**SCAN • REVIEW • TRUST**
+
+*A safer, more controlled developer workflow.*
 
 [![CI](https://github.com/NischalisDEV/oprava/actions/workflows/ci.yml/badge.svg)](https://github.com/NischalisDEV/oprava/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
+[![Release](https://img.shields.io/badge/release-v0.1.0-blue)](https://github.com/NischalisDEV/oprava/releases)
 
 Oprava discovers the commands your project *already* defines — package.json
 scripts, standard cargo workflows, Makefile targets, justfile recipes,
@@ -15,6 +22,14 @@ approval.
 Oprava is **not another task runner**. It never asks you to write a new
 configuration file or duplicate your existing setup. It reads what is
 already there.
+
+## Supported platforms
+
+| Platform | Status in v0.1.0 |
+| --- | --- |
+| Linux x86_64 | Officially supported — CI-verified on Ubuntu |
+| Windows x86_64 | Officially supported — CI-verified on a Windows runner |
+| macOS | **Not supported in v0.1.0** — no macOS binaries; macOS is not part of the official CI or release matrix (the generic Unix code paths are exercised by the Linux CI job) |
 
 ## Features
 
@@ -48,7 +63,7 @@ already there.
 
 ## Installation
 
-From source (requires Rust 1.85+):
+From source (requires Rust 1.85+; verified with 1.85.0):
 
 ```sh
 git clone https://github.com/NischalisDEV/oprava
@@ -61,6 +76,16 @@ or build a release binary locally:
 ```sh
 cargo build --release
 # binary at target/release/oprava
+```
+
+Prebuilt binaries for the officially supported platforms are available
+from [GitHub releases](https://github.com/NischalisDEV/oprava/releases):
+`oprava-v0.1.0-linux-x86_64` and `oprava-v0.1.0-windows-x86_64.exe`.
+Each release ships a `oprava-v0.1.0-checksums.txt` file; verify a
+download with:
+
+```sh
+sha256sum -c oprava-v0.1.0-checksums.txt   # Linux
 ```
 
 ## Quick start
@@ -211,23 +236,21 @@ for details and limitations.
 
 ## Limitations
 
+- **macOS is unsupported in v0.1.0** (see the platform table above). The
+  generic Unix code paths compile and run on Linux; macOS is not part of the
+  official verification matrix and no macOS build is published.
 - **Hand-rolled parser subsets:** the Makefile, justfile and
   docker-compose parsers are honest minimal subsets (documented in the
   module docs); exotic syntax is skipped rather than misparsed.
 - **One nesting level:** nested Node packages are scanned one directory
   deep, not recursively.
-- **Windows** code paths are written and cross-checked for the Windows
-  target, but not exercised by CI yet and not manually tested on a Windows
-  host.
+- **Windows** is verified by CI (fmt, clippy, full test suite) but has
+  not been manually tested on a Windows workstation.
 - **`--cwd` placement:** as a global clap flag it must appear *before*
   the subcommand (`oprava --cwd list`, not `oprava list --cwd`). Without
   it, Oprava walks up from the current directory to the nearest project
   root — and from a workspace member, up to the workspace root — which is
   usually what you want anyway.
-- **Test-suite toolchain:** the release binary builds on Rust 1.85+, but
-  `cargo test` is run with a current stable toolchain (the integration
-  tests' PTY harness relies on a cargo environment feature newer than
-  1.85).
 
 ## Roadmap
 
@@ -237,7 +260,34 @@ directions being considered after v0.1, roughly in order of interest:
 - GitHub Actions workflows as a discoverable ecosystem.
 - Broader Makefile/justfile/docker-compose parsing coverage.
 - Linux aarch64 release binaries via cross-compilation.
+- Official macOS support after sustained verification on macOS runners.
 - Optional `--color` output when stdout is a TTY.
+
+## Development
+
+```sh
+git clone https://github.com/NischalisDEV/oprava
+cd oprava
+cargo build --workspace --locked
+```
+
+The workspace is four crates: `oprava-core` (model), `oprava-discovery`
+(inert scanners), `oprava-exec` (approval gate and argv execution) and
+`oprava` (CLI). Requires Rust 1.85+ (the MSRV is declared in
+`crates/oprava/Cargo.toml` and matches the dependencies' requirements;
+`Cargo.lock` is committed, so builds are reproducible with `--locked`).
+
+### Testing
+
+```sh
+cargo fmt --check
+cargo clippy --workspace --all-targets --locked -- -D warnings
+cargo test --workspace --locked
+```
+
+The suite is 132 tests (unit + CLI integration, including PTY-driven
+approval-gate tests). It is verified on the current stable toolchain and
+on Rust 1.85.0, the declared MSRV. CI runs it on Ubuntu and Windows.
 
 ## Contributing
 

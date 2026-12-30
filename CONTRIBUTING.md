@@ -22,19 +22,23 @@ is more convenient.
 ```
 git clone https://github.com/NischalisDEV/oprava
 cd oprava
-cargo test
+cargo build --workspace --locked
+cargo test --workspace --locked
 ```
 
-Rust 1.75 or newer is required.
+Rust 1.85 or newer is required (the declared MSRV; the full suite is
+verified on 1.85.0 and on current stable).
 
 ## Workflow
 
 - Branch from `main`; open a pull request.
 - Keep PRs focused: one feature or fix per PR.
-- `cargo fmt` before committing; CI rejects unformatted code.
-- `cargo test` must pass, including the integration suite. The
-  approval-gate tests run the real binary under a PTY and are the most
-  important in the repo — do not skip or relax them.
+- `cargo fmt --check` before committing; CI rejects unformatted code.
+- `cargo clippy --workspace --all-targets --locked -- -D warnings` must
+  be clean; CI treats warnings as errors.
+- `cargo test --workspace --locked` must pass, including the integration
+  suite. The approval-gate tests run the real binary under a PTY and are
+  the most important in the repo — do not skip or relax them.
 - New features need tests: unit tests for the adapter logic, an
   integration test in `crates/oprava/tests/cli.rs` for anything the user
   can observe.
