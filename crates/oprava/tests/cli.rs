@@ -24,7 +24,11 @@ use tempfile::TempDir;
 /// itself never executes through a shell.
 #[cfg(unix)]
 fn run_in_pty(cwd: &Path, args: &[&str], input: &str, path_value: &str) -> (i32, String, String) {
-    let exe = std::env::var("CARGO_BIN_EXE_oprava").expect("test binary path");
+    // Compile-time env: cargo sets CARGO_BIN_EXE_<name> in the test crate's
+    // build environment. Older cargo versions (1.85, the declared MSRV) do
+    // not export it at runtime, so the compile-time form keeps the suite
+    // runnable on the MSRV toolchain as well.
+    let exe = env!("CARGO_BIN_EXE_oprava");
     let quoted = args
         .iter()
         .map(|a| format!("'{}'", a.replace('\'', "'\\''")))
@@ -845,7 +849,7 @@ fn run_in_pty_chunked(
     path_value: &str,
     deadline_ms: u64,
 ) -> Option<(i32, String, String)> {
-    let exe = std::env::var("CARGO_BIN_EXE_oprava").expect("test binary path");
+    let exe = env!("CARGO_BIN_EXE_oprava");
     let quoted = args
         .iter()
         .map(|a| format!("'{}'", a.replace('\'', "'\\''")))

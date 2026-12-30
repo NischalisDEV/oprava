@@ -52,7 +52,7 @@ pub fn stdin_is_interactive() -> bool {
 /// True when `program` is a bare name that must be looked up on PATH.
 /// Names containing a path separator (or absolute paths) are used as-is.
 fn needs_path_lookup(program: &str) -> bool {
-    !(program.contains('/') || program.contains('\\')) && !Path::new(program).is_absolute()
+    !program.contains('/') && !program.contains('\\') && !Path::new(program).is_absolute()
 }
 
 /// Resolve a bare program name against an explicit list of directories,
@@ -248,7 +248,7 @@ pub fn execute(pc: &PlannedCommand) -> RunOutcome {
         PathBuf::from(&pc.program)
     };
     // Argument-based execution: no shell, no string interpolation. The
-    // resolved path (e.g. C:\...\npm.cmd on Windows) is spawned directly
+    // resolved path (e.g. C:\\...\\npm.cmd on Windows) is spawned directly
     // as a program with an argument vector; the Rust runtime applies the
     // OS-required escaping for script shims and errors out (→ SpawnFailed,
     // fail closed) if an argument cannot be represented safely.
