@@ -6,7 +6,36 @@ adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
-Nothing yet — v0.1.0 is the current line.
+Nothing yet.
+
+## [v0.1.1] — 2026-12-30 — logo fix and strictly CI-gated releases
+
+### Fixed
+
+- The README logo now renders. At v0.1.0 the README referenced
+  `assets/branding/oprava-logo.png`, an asset that was not present in
+  the repository; the original artwork is now committed as
+  `assets/branding/oprava-logo.PNG`, and the README and branding
+  README reference the exact, case-sensitive filename (raw GitHub
+  content paths are case-sensitive, so the lowercase reference did not
+  resolve).
+
+### Changed
+
+- Version bump to 0.1.1: the workspace `Cargo.toml` and `Cargo.lock`,
+  the release asset and checksums names (`oprava-v0.1.1-linux-x86_64`,
+  `oprava-v0.1.1-windows-x86_64.exe`, `oprava-v0.1.1-checksums.txt`)
+  and the release workflow's tag, title and notes.
+
+### Security
+
+- Release publishing has no manual trigger anymore: the
+  `workflow_dispatch` path that could publish a commit without a
+  successful CI run was removed. A release is now created only when a
+  push-triggered CI run on `main` concludes successfully, from the
+  exact commit that run validated (`workflow_run.head_sha`); the
+  publish job repeats the same gate, and an existing release is left
+  untouched.
 
 ## [v0.1.0] — 2026-12-30 — initial public release
 
@@ -80,5 +109,6 @@ Nothing yet — v0.1.0 is the current line.
   with the user's own privileges.
 - See SECURITY.md for the full policy and known limitations.
 
-[Unreleased]: https://github.com/NischalisDEV/oprava/compare/v0.1.0...main
+[Unreleased]: https://github.com/NischalisDEV/oprava/compare/v0.1.1...main
+[v0.1.1]: https://github.com/NischalisDEV/oprava/releases/tag/v0.1.1
 [v0.1.0]: https://github.com/NischalisDEV/oprava/releases/tag/v0.1.0

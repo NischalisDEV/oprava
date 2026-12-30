@@ -10,7 +10,7 @@
 
 [![CI](https://github.com/NischalisDEV/oprava/actions/workflows/ci.yml/badge.svg)](https://github.com/NischalisDEV/oprava/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
-[![Release](https://img.shields.io/badge/release-v0.1.0-blue)](https://github.com/NischalisDEV/oprava/releases)
+[![Release](https://img.shields.io/badge/release-v0.1.1-blue)](https://github.com/NischalisDEV/oprava/releases)
 
 Oprava discovers the commands your project *already* defines — package.json
 scripts, standard cargo workflows, Makefile targets, justfile recipes,
@@ -25,11 +25,11 @@ already there.
 
 ## Supported platforms
 
-| Platform | Status in v0.1.0 |
+| Platform | Status in v0.1.1 |
 | --- | --- |
 | Linux x86_64 | Officially supported — CI-verified on Ubuntu |
 | Windows x86_64 | Officially supported — CI-verified on a Windows runner |
-| macOS | **Not supported in v0.1.0** — no macOS binaries; macOS is not part of the official CI or release matrix (the generic Unix code paths are exercised by the Linux CI job) |
+| macOS | **Not supported in v0.1.1** — no macOS binaries; macOS is not part of the official CI or release matrix (the generic Unix code paths are exercised by the Linux CI job) |
 
 ## Features
 
@@ -80,12 +80,12 @@ cargo build --release
 
 Prebuilt binaries for the officially supported platforms are available
 from [GitHub releases](https://github.com/NischalisDEV/oprava/releases):
-`oprava-v0.1.0-linux-x86_64` and `oprava-v0.1.0-windows-x86_64.exe`.
-Each release ships a `oprava-v0.1.0-checksums.txt` file; verify a
+`oprava-v0.1.1-linux-x86_64` and `oprava-v0.1.1-windows-x86_64.exe`.
+Each release ships a `oprava-v0.1.1-checksums.txt` file; verify a
 download with:
 
 ```sh
-sha256sum -c oprava-v0.1.0-checksums.txt   # Linux
+sha256sum -c oprava-v0.1.1-checksums.txt   # Linux
 ```
 
 ## Quick start
@@ -120,7 +120,7 @@ limitations below).
 ## Supported ecosystems
 
 | Ecosystem | Source | Workflows discovered |
-| --- | --- | --- |
+| --- | --- |
 | Node.js | `package.json` scripts | each script, run via the detected package manager |
 | Node.js | `workspaces` members, pnpm-workspace.yaml, nested packages | member scripts, prefixed by directory (`packages/web/build`) |
 | Rust | `Cargo.toml` | build, test, check, doc, fmt, lint, run |
@@ -172,6 +172,7 @@ $ oprava doctor
 Doctor
   project: ~/code/my-app
 
+
 tools:
   ok: node v22.11.0
   ok: pnpm 9.1.0
@@ -190,6 +191,8 @@ $ oprava run test
 Oprava will run this workflow in your project:
 
   workflow: test
+  program:  pnpm
+  args:     [run, test]
   project:  ~/code/my-app
   program:  pnpm
   args:     [run, test]
@@ -236,7 +239,7 @@ for details and limitations.
 
 ## Limitations
 
-- **macOS is unsupported in v0.1.0** (see the platform table above). The
+- **macOS is unsupported in v0.1.1** (see the platform table above). The
   generic Unix code paths compile and run on Linux; macOS is not part of the
   official verification matrix and no macOS build is published.
 - **Hand-rolled parser subsets:** the Makefile, justfile and

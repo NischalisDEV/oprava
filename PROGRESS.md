@@ -2,11 +2,13 @@
 
 Project author and maintainer: NischalDev (GitHub: NischalisDEV).
 
-**Status: v0.1.0 finalization — official platforms are Linux x86_64 and
-Windows x86_64 (macOS dropped); the original logo is committed as
-`assets/branding/oprava-logo.png`; CI (Ubuntu + Windows) is green on the
-current main; the v0.1.0 release is pending the Release workflow being
-present on main.** Repository: https://github.com/NischalisDEV/oprava
+**Status: v0.1.0 published and untouched (Linux x86_64 + Windows x86_64
+binaries with SHA-256 checksums, CI-gated release workflow); preparing
+v0.1.1 — version bump, CHANGELOG entry and release workflow retargeted
+to v0.1.1, official platforms unchanged (Linux x86_64 and Windows
+x86_64, macOS unsupported), original logo committed as
+`assets/branding/oprava-logo.PNG` and referenced case-sensitively.**
+Repository: https://github.com/NischalisDEV/oprava
 — see "Final phase (2026-12-30)" below for the verified record.
 
 ## Repository layout

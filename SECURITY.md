@@ -75,15 +75,15 @@ latest tagged release.
 
 ### Supported platforms
 
-Security-relevant platform status for v0.1.0:
+Security-relevant platform status for v0.1.1:
 
 - **Linux x86_64 and Windows x86_64** are the officially supported
   platforms; the full test suite (including the approval-gate and
   fail-closed tests) is verified on both by CI.
-- **macOS is not supported in v0.1.0.** No macOS binaries are published
+- **macOS is not supported in v0.1.1.** No macOS binaries are published
   and macOS is not part of the official CI or release matrix; the
   Unix-specific code paths are exercised by the Linux CI job, but no
-  macOS build is verified for v0.1.0.
+  macOS build is verified for v0.1.1.
 
 ## Reporting a vulnerability
 
