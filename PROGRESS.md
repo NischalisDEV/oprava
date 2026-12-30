@@ -2,11 +2,12 @@
 
 Project author and maintainer: NischalDev (GitHub: NischalisDEV).
 
-**Status: v0.1 source tree fully pushed and locally verified; GitHub
-Actions CI and the v0.1.0 release are blocked on a GitHub App permission
-and have NOT run yet.** Repository: https://github.com/NischalisDEV/oprava
-— see "Publishing state" below for the exact verified record, the blocker
-and the remediation path.
+**Status: v0.1.0 finalization — official platforms are Linux x86_64 and
+Windows x86_64 (macOS dropped); the original logo is committed as
+`assets/branding/oprava-logo.png`; CI (Ubuntu + Windows) is green on the
+current main; the v0.1.0 release is pending the Release workflow being
+present on main.** Repository: https://github.com/NischalisDEV/oprava
+— see "Final phase (2026-12-30)" below for the verified record.
 
 ## Repository layout
 
@@ -15,10 +16,10 @@ oprava/
 ├── Cargo.toml                # workspace: 4 crates, MIT, release LTO+strip
 ├── Cargo.lock
 ├── README.md  LICENSE  CONTRIBUTING.md  SECURITY.md  .gitignore
-├── .github/workflows/ci.yml      # fmt --check + clippy -D warnings + test (ubuntu/mac/windows)
-│                                 # (prepared, NOT pushed — see Publishing state)
-├── .github/workflows/release.yml # per-target release builds + GitHub release
-│                                 # (prepared, NOT yet pushed — see Publishing state)
+├── .github/workflows/ci.yml      # fmt --check + check + clippy -D warnings + test
+│                                 # (official matrix: ubuntu/windows)
+├── .github/workflows/release.yml # per-asset release builds + smoke tests +
+│                                 # SHA-256 checksums + idempotent publish
 ├── PROGRESS.md               # this file
 └── crates/
     ├── oprava-core/          # Workflow model, Invocation (Argv|ManagerRun),
@@ -81,7 +82,10 @@ workspaces, pnpm detection, env names, JSON, piped-stdin refusal), Rust
 `npm run hi` execution with output and exit code preserved, broken-pipe
 tolerance (`| head` exits 0).
 
-## Publishing state (honest record, 2026-12-29)
+## Publishing state (historical record, 2026-12-29 — superseded)
+
+This section records the state at the end of 2026-12-29. It is kept as
+history; the current state is in "Final phase (2026-12-30)" below.
 
 - All source files (workspace manifests, 4 crates with tests, docs) are
   pushed to https://github.com/NischalisDEV/oprava main and byte-compared
@@ -223,6 +227,65 @@ Phase 1 (5 bugs) is fully pushed and locally verified (fmt clean; clippy
   delivery table is in the closing report. FINAL STATE: fmt clean;
   clippy -D warnings clean; 132 tests passed, 0 failed; every tracked
   file byte-verified against the locally tested tree.
+
+## Final phase (2026-12-30): platform decision, branding, release prep
+
+- Platform decision: official v0.1.0 support is **Linux x86_64 and
+  Windows x86_64**. macOS is not supported: no macOS binaries are
+  published and macOS is not in the official CI or release matrix.
+  Observed record: the CI workflow currently on main includes a macOS job;
+  in run 52714707114 (commit 711ed24) the Ubuntu job, the Windows job and
+  the Linux release-smoke job all passed, while the macOS job's test step
+  concluded "failure" (its log is not readable with the App's permissions,
+  so the cause is not established). No macOS claim appears in any v0.1.0
+  document.
+- Branding: the original supplied logo is committed verbatim as
+  `assets/branding/oprava-logo.png` (PNG 1536x1024 RGBA, 1,807,837 bytes,
+  SHA-256
+  `8ef5c36d5cbb3047c8db9fa422e72d5f55b1dd8c966cc4fa1ac6d4501d0caf35`),
+  byte-identical to the uploaded file (`cmp` clean). The README renders it
+  at the top; tagline SCAN • REVIEW • TRUST; supporting description "A
+  safer, more controlled developer workflow."; the palette is documented
+  in `assets/branding/README.md`.
+- Docs: README/SECURITY.md platform wording aligned with the decision
+  (macOS unsupported; no macOS CI claim); CONTRIBUTING.md MSRV corrected
+  from 1.75 to 1.85 and the four check commands listed; CHANGELOG.md
+  restructured into a single v0.1.0 entry (the MSRV/Windows/harness fixes
+  belong to the initial release, not to an "Unreleased" section).
+- Workflows: `ci.yml` trimmed to the official matrix (ubuntu-latest +
+  windows-latest) with `cargo fmt --check` / `cargo check --workspace
+  --locked` / `cargo clippy --workspace --all-targets --locked -- -D
+  warnings` / `cargo test --workspace --locked`. `release.yml` rewritten
+  for the two official platforms with per-asset smoke tests (`--help`,
+  `--version`, `discover`, `list`, `--json list`, fail-closed), explicit
+  SHA-256 checksums, curated release notes, an idempotent non-destructive
+  publish guarded by an existing-release check, and a CI-success gate
+  (`workflow_run` after a successful CI run on main, plus
+  `workflow_dispatch`). Both files are YAML-validated.
+- Local verification this session (fresh toolchains: stable 1.101.0 and
+  MSRV 1.85.0, each with rustfmt + clippy):
+
+```
+cargo fmt --all -- --check            # clean (stable and 1.85)
+cargo check --workspace --locked       # clean (stable and 1.85)
+cargo clippy --workspace --all-targets --locked -- -D warnings
+                                       # clean (stable and 1.85)
+cargo test --workspace --locked        # 132 passed, 0 failed (both toolchains)
+cargo clippy --workspace --all-targets --locked \
+    --target x86_64-pc-windows-msvc -- -D warnings   # clean
+cargo build --release --locked         # ok (Linux, local)
+```
+
+  The exact `release.yml` smoke sequence passed against the locally built
+  release binary: `--version` prints `oprava 0.1.0`; `discover` reports
+  `found 1 workflow(s)`; `list` and `--json list` (name field) work; and
+  `run hi < /dev/null` refuses to execute (fail closed, exit 1).
+- Pushing: text files go through the GitHub App API with byte-level
+  verification against the local tree. `.github/workflows/` has been
+  refused for this App before (403 Resource not accessible by integration);
+  if that is still the case the two workflow files must be added by hand
+  from `download/github-workflows/`, after which CI runs the official
+  matrix and the release workflow publishes v0.1.0 only after CI is green.
 
 ## Next steps (post-v0.1, not promised)
 
