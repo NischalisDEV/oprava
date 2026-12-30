@@ -4,7 +4,7 @@ This directory holds the official Oprava brand assets.
 
 ## Files
 
-- `oprava-logo.png` — the official Oprava logo, used exactly as supplied
+- `oprava-logo.PNG` — the official Oprava logo, used exactly as supplied
   (original artwork, no redesign, recreation, cropping, recoloring or
   substitution). PNG image, 1536 × 1024, 8-bit RGBA, 1,807,837 bytes.
   SHA-256 of the committed file:

@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="assets/branding/oprava-logo.png" alt="Oprava logo" width="320">
+  <img src="assets/branding/oprava-logo.PNG" alt="Oprava logo" width="320">
 </p>
 
 # Oprava
