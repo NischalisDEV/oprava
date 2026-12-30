@@ -120,7 +120,7 @@ limitations below).
 ## Supported ecosystems
 
 | Ecosystem | Source | Workflows discovered |
-| --- | --- |
+| --- | --- | --- |
 | Node.js | `package.json` scripts | each script, run via the detected package manager |
 | Node.js | `workspaces` members, pnpm-workspace.yaml, nested packages | member scripts, prefixed by directory (`packages/web/build`) |
 | Rust | `Cargo.toml` | build, test, check, doc, fmt, lint, run |
@@ -172,7 +172,6 @@ $ oprava doctor
 Doctor
   project: ~/code/my-app
 
-
 tools:
   ok: node v22.11.0
   ok: pnpm 9.1.0
@@ -191,8 +190,6 @@ $ oprava run test
 Oprava will run this workflow in your project:
 
   workflow: test
-  program:  pnpm
-  args:     [run, test]
   project:  ~/code/my-app
   program:  pnpm
   args:     [run, test]
