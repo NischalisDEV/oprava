@@ -1,0 +1,244 @@
+
+# Builds the release binaries for the officially supported platforms
+# (Linux x86_64 and Windows x86_64), smoke-tests each one, and publishes
+# the v0.1.1 GitHub release with them and a SHA-256 checksums file.
+#
+# Publishing is gated on CI, and there is no manual trigger: this
+# workflow runs only when the CI workflow completes on main
+# (workflow_run), it proceeds only when that run concluded "success" for
+# a push to main, and it checks out and builds exactly the commit that CI
+# run validated. A failed, cancelled or skipped CI run cannot publish, and
+# a commit without a successful CI run on main is never eligible.
+# workflow_dispatch was intentionally removed so that no manual trigger can
+# publish an unverified commit.
+#
+# The release job is idempotent: it creates the release (and its tag)
+# only if it does not exist yet, so later pushes to main do not re-release
+# or overwrite anything.
+#
+# macOS is not an officially supported platform in v0.1.1: no macOS
+# binaries are produced.
+
+on:
+  workflow_run:
+    workflows: ["CI"]
+    types: [completed]
+    branches: [main]
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-v0.1.1
+  cancel-in-progress: false
+
+env:
+  RELEASE_TAG: v0.1.1
+
+jobs:
+  build:
+    name: Build ${{ matrix.asset }}
+    # Only a successful push-triggered CI run on main may release. The
+    # exact commit that run validated is checked out below.
+    if: >-
+      github.event.workflow_run.conclusion == 'success' &&
+      github.event.workflow_run.event == 'push'
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            target: x86_64-unknown-linux-gnu
+            asset: oprava-v0.1.1-linux-x86_64
+            exe: ""
+          - os: windows-latest
+            target: x86_64-pc-windows-msvc
+            asset: oprava-v0.1.1-windows-x86_64.exe
+            exe: ".exe"
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          # Build the exact commit the successful CI run validated.
+          ref: ${{ github.event.workflow_run.head_sha }}
+
+      - name: Install Rust (stable)
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+
+      - name: Build release binary
+        run: cargo build --release --locked --target ${{ matrix.target }}
+
+      - name: Stage binary as release asset
+        shell: bash
+        run: |
+          set -e
+          cp "target/${{ matrix.target }}/release/oprava${{ matrix.exe }}" "${{ matrix.asset }}"
+
+      - name: Smoke test the binary
+        shell: bash
+        run: |
+          set -e
+          bin="$GITHUB_WORKSPACE/${{ matrix.asset }}"
+          "$bin" --help > /dev/null
+          "$bin" --version | grep -q '0\.1\.1'
+          tmp="$(mktemp -d)"
+          cd "$tmp"
+          printf '{"name":"smoke","scripts":{"hi":"echo hi"}}' > package.json
+          "$bin" discover | grep -q '1 workflow'
+          "$bin" list | grep -q hi
+          "$bin" --json list | grep -q '"name"'
+          if "$bin" run hi < /dev/null; then
+            echo "ERROR: run must fail closed on non-interactive stdin"
+            exit 1
+          fi
+          echo "Smoke test passed."
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.asset }}
+          path: ${{ matrix.asset }}
+          if-no-files-found: error
+
+  release:
+    name: Publish GitHub release
+    needs: build
+    # Defense in depth: the publish step repeats the CI-success gate.
+    if: >-
+      github.event.workflow_run.conclusion == 'success' &&
+      github.event.workflow_run.event == 'push'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.workflow_run.head_sha }}
+          persist-credentials: false
+
+      - name: Download all binaries
+        uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+
+      - name: Verify the asset set and compute checksums
+        run: |
+          set -e
+          cd dist
+          test -f oprava-v0.1.1-linux-x86_64
+          test -f oprava-v0.1.1-windows-x86_64.exe
+          sha256sum oprava-v0.1.1-linux-x86_64 oprava-v0.1.1-windows-x86_64.exe > oprava-v0.1.1-checksums.txt
+          cat oprava-v0.1.1-checksums.txt
+
+      - name: Write release notes
+        run: |
+          mkdir -p notes
+          cat > notes/RELEASE_NOTES.md <<'EOF'
+          ## Oprava v0.1.1
+
+          **SCAN • REVIEW • TRUST** — a safer, more controlled developer
+          workflow.
+
+          Oprava reads the workflow definitions your project already has —
+          `package.json` scripts (including workspaces), standard `cargo`
+          workflows, `Makefile` targets, `justfile` recipes,
+          `pyproject.toml` poe tasks and docker-compose services — explains
+          where each one comes from, checks that the required tools are
+          installed, and runs one only after showing you the exact command
+          and getting your explicit typed approval.
+
+          ### Changes since v0.1.0
+
+          - The logo now renders: the original artwork is committed
+            as `assets/branding/oprava-logo.PNG` and the README
+            references use the exact, case-sensitive filename.
+          - Release publishing has no manual trigger: a release is
+            created only from a successful, push-triggered CI run on
+            `main`, building the exact commit that run validated.
+          - Routine version bump to 0.1.1 (lockfile and asset names).
+
+          ### Highlights
+
+          - Inert, read-only discovery across six ecosystems — no new
+            configuration file, nothing duplicated.
+          - Full provenance: source file and line, exact argument vector,
+            working directory, script body and pre/post hooks, escaped
+            for terminal safety.
+          - Approval-gated, argv-based execution — no shell anywhere, fail
+            closed on non-interactive input.
+          - `doctor`: tool inventory, version-requirement checks, dependency
+            presence and `.env.example` name checks (values never read).
+          - `--json` output on the read-only commands for scripting and
+            IDE integration.
+
+          ### Security model
+
+          - Discovery is inert: scanning only reads files and makes no
+            network requests; the only executed probe is `doctor`'s fixed
+            `<tool> --version` check of installed tools — never project
+            code, never a shell.
+          - Execution requires explicit approval every time; there is no
+            `--yes` flag and no headless bypass.
+          - No shell, ever: commands run as program + argument vector.
+          - Fail closed: non-interactive stdin means nothing runs.
+          - Environment-variable values are never read or displayed.
+          - Approval is informed consent, not sandboxing. See
+            [SECURITY.md](https://github.com/NischalisDEV/oprava/blob/v0.1.1/SECURITY.md)
+            for the full policy and known limitations.
+
+          ### Supported platforms and binaries
+
+          | Asset | Platform |
+          | --- | --- |
+          | `oprava-v0.1.1-linux-x86_64` | Linux x86_64 — built and smoke-tested on Ubuntu |
+          | `oprava-v0.1.1-windows-x86_64.exe` | Windows x86_64 — built and smoke-tested on a Windows runner |
+
+          macOS is not supported in v0.1.1; no macOS binaries are
+          published. Building from source requires Rust 1.85+.
+
+          SHA-256 checksums for every asset are in
+          `oprava-v0.1.1-checksums.txt`.
+
+          ### Verifying a download
+
+          On Linux, run `chmod +x oprava-v0.1.1-linux-x86_64` after
+          downloading, then verify:
+
+              sha256sum -c oprava-v0.1.1-checksums.txt
+
+          On Windows, `certutil -hashfile <asset> SHA256` or PowerShell
+          `Get-FileHash` produce the same digests.
+
+          ### Verification
+
+          CI runs formatting checks, clippy with warnings as errors and
+          the full 132-test suite on Ubuntu and Windows; the release is
+          published only after that pipeline is green. Each binary above
+          passed a startup and fail-closed smoke test on its platform
+          before being attached.
+
+          ### Links
+
+          - [README](https://github.com/NischalisDEV/oprava/blob/v0.1.1/README.md)
+            — quick start, command reference, known limitations.
+          - [CHANGELOG](https://github.com/NischalisDEV/oprava/blob/v0.1.1/CHANGELOG.md)
+          - [SECURITY.md](https://github.com/NischalisDEV/oprava/blob/v0.1.1/SECURITY.md)
+          EOF
+
+      - name: Create the release if it does not exist yet
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -e
+          if gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" > /dev/null 2>&1; then
+            echo "Release $RELEASE_TAG already exists; leaving it untouched."
+            exit 0
+          fi
+          gh release create "$RELEASE_TAG" \
+            --repo "$GITHUB_REPOSITORY" \
+            --target "$(git rev-parse HEAD)" \
+            --title "Oprava $RELEASE_TAG" \
+            --notes-file notes/RELEASE_NOTES.md \
+            dist/*
+          echo "Release $RELEASE_TAG published."
